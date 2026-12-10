@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -92,9 +93,17 @@ class TestBashToolSafety:
         "format C:",
     ])
     async def test_blocked_commands_return_error(
-        self, tool: BashTool, tmp_path: Path, dangerous_cmd: str
+        self, tool: BashTool, tmp_path: Path, dangerous_cmd: str, monkeypatch
     ) -> None:
+        # 即使拦截规则退化，也不得真的启动危险命令。
+        shell = AsyncMock(side_effect=AssertionError("Unexpected process creation"))
+        execute = AsyncMock(side_effect=AssertionError("Unexpected process creation"))
+        monkeypatch.setattr("codetrail.tools.bash_tool.asyncio.create_subprocess_shell", shell)
+        monkeypatch.setattr("codetrail.tools.bash_tool.asyncio.create_subprocess_exec", execute)
         result = await tool.execute({"command": dangerous_cmd}, tmp_path)
+        shell.assert_not_called()
+        execute.assert_not_called()
+        assert result.output.startswith("Blocked:")
         assert result.is_error is True, (
             f"Expected '{dangerous_cmd}' to be blocked, but it was allowed."
         )

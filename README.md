@@ -2,7 +2,7 @@
 
 基于 Python 的轻量终端 Agent，通过文件操作与命令执行，辅助完成编程和本地自动化任务。
 
-CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次开发。本版本是后续功能开发的起点，完成项目命名与入口统一；原有 Agent 主循环、工具体系和子 Agent 能力来自上游。项目遵循 MIT 许可证，原始版权声明保留在 [LICENSE](LICENSE) 中。
+CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次开发。原有 Agent 主循环、工具体系和子 Agent 能力来自上游；本项目完成命名与入口统一，并在原有 `/compact` 基础上新增完整交互裁剪和工具消息配对检查。项目遵循 MIT 许可证，原始版权声明保留在 [LICENSE](LICENSE) 中。
 
 ## 当前能力
 
@@ -15,6 +15,33 @@ CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次
 典型任务包括修改 Python 函数并运行已有测试、整理 Markdown 文档、通过脚本处理本地 CSV/JSON 文件。具体能力取决于模型、工具、权限和本地环境。
 
 当前 `/compact` 是消息裁剪，不生成摘要；模型对话保存在内存中，尚不支持完整会话保存与恢复。人工批准和危险命令规则不提供系统沙箱隔离。
+
+### 上下文裁剪规则
+
+一次交互从用户输入开始，包含其后的模型回答、工具调用及结果，直到下一条用户输入之前。工具结果虽然也使用 `role="user"`，但不会被当成新交互的起点。
+
+- `/compact` 默认以 6 条消息为目标，保留目标内最近的完整交互；`Agent.compact_history(keep_recent=...)` 可指定其他正整数目标。
+- 最新交互本身超过目标时仍完整保留，界面会说明原因。因此该目标不是硬上限，也不是 Token 预算。
+- 裁剪前检查工具调用及其紧邻结果：ID 必须非空、同一消息内不得重复、结果必须与前一条调用完整配对。多个工具和连续工具轮均不会被拆开。
+- 已有错配、孤立结果或未完成的工具调用会使裁剪被拒绝，原历史保持不变。不会伪造结果、重放工具或自动清空消息；用户可主动用 `/clear` 开始新对话。
+- 保留的消息内容及累计轮数不变。最后一条尚未获得模型回复的普通用户输入可以保留。
+
+例如 `[用户输入, 工具调用 A, 工具结果 A, 最终回答]` 共 4 条消息，以 2 条为目标时仍保留全部 4 条；原来的直接切片会只留下工具结果和回答。
+
+实现见 [history.py](src/codetrail/history.py)，入口见 [Agent.compact_history](src/codetrail/agent.py)。这项改进只保证裁剪边界和工具配对，不是完整 API 格式校验，不修复中断任务，也没有实现自动摘要、长期记忆或会话恢复。
+
+### 命令执行可靠性
+
+在上游已有命令执行和超时提示的基础上，新增超时、任务取消后的资源清理。这是执行可靠性的工程改进，不增加新的模型或 Agent 功能。
+
+- 超时返回错误前先尝试终止命令树、排空输出管道并回收直接进程；取消时执行同样的清理，再向上层传播 `CancelledError`。
+- 启动过程中发生取消，也会等到取得进程句柄后清理；清理期间再次取消不会直接放弃回收。
+- Windows 使用 `taskkill /PID <本次进程 ID> /T /F`；Unix 为命令创建独立会话，再终止该进程组。
+- 清理失败会记录警告，并尝试终止直接进程。管道排空与进程等待分别设有超时，命令超时后的实际返回时间可能包含额外清理时间。
+
+边界：Windows 的树清理依赖 shell 尚未退出及系统权限；已失去父子关系的后台进程、Unix 中脱离原进程组的程序不保证被清理。直接进程的回收与所有后代的退出不是同一件事；Windows 后代退出信号可能稍后才就绪，实际进程测试在有限时间内检查它们均已退出。该实现不提供系统沙箱隔离。
+
+实现见 [bash_tool.py](src/codetrail/tools/bash_tool.py)。Windows 已有真实受控进程树测试；Unix 分支有模拟测试，尚未在 Unix 上进行真实进程验证。
 
 ## 安装
 
@@ -97,6 +124,7 @@ src/codetrail/
 ├── codetrail_config.py  # JSON 配置加载与保存
 ├── api_client.py        # Anthropic 流式接口
 ├── agent.py             # 主循环、消息历史、工具调度
+├── history.py           # 完整交互裁剪与工具消息配对检查
 ├── sub_agent.py         # 子 Agent
 ├── prompts.py           # 系统提示词
 ├── ui.py                # 终端展示、输入与人工批准
@@ -111,9 +139,25 @@ src/codetrail/
 安装开发依赖后，可运行使用模拟模型响应的现有测试：
 
 ```bash
-python -m pytest tests -q -k "not test_blocked_commands_return_error"
+python -m pytest tests -q
 ```
 
-这里排除上游遗留的危险命令用例：该用例会把危险字符串直接交给工具执行，目前尚未用模拟子进程隔离。后续修正测试隔离后，再纳入完整测试集。测试通过情况应以实际运行结果为准。
+危险命令用例已模拟子进程创建，并断言没有启动操作，避免规则失效时真的执行危险字符串。同时修复了根路径 `/` 后使用单词边界导致 `rm -rf /` 漏拦截的问题。测试通过情况应以实际运行结果为准。
 
-后续上下文管理、工具执行可靠性、会话恢复等改进，在实现和验证后再记录为新增能力。`pic/` 中保留的是上游展示资源，未作为 CodeTrail 的运行验证或新品牌图标。
+上下文裁剪的离线回归测试可单独运行，不调用模型 API：
+
+```bash
+python -m pytest tests/unit/test_history_compaction.py tests/unit/test_agent.py -q
+```
+
+测试覆盖窗口落在工具结果处、并行和连续工具调用、过小窗口、错配与中断历史、界面提示，以及裁剪后继续请求且不重复执行工具。它们验证程序行为，不代表真实模型任务成功率或 Token 收益。
+
+命令清理测试可单独运行：
+
+```bash
+python -m pytest tests/unit/tools/test_bash_tool.py tests/unit/tools/test_bash_cleanup.py tests/integration/test_bash_process_cleanup.py -q
+```
+
+其中模拟测试覆盖超时、取消、重复取消、启动竞态和清理失败；Windows 集成测试创建只进行等待的 Python 父子进程，检查超时或取消后进程退出、下一条命令可执行。受限环境可能禁止进程树终止，需在具备相应权限的本地终端运行；非 Windows 平台跳过这两项集成测试。
+
+会话恢复、Token 预算等后续功能，在实现和验证后再记录为新增能力。`pic/` 中保留的是上游展示资源，未作为 CodeTrail 的运行验证或新品牌图标。

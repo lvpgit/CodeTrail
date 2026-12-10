@@ -286,8 +286,25 @@ class REPL:
             return False
 
         if command == "/compact":
-            self.agent.compact_history()
-            self.console.print("[success]✓  History compacted (recent messages kept).[/]")
+            before = len(self.agent.messages)
+            try:
+                self.agent.compact_history()
+            except ValueError as exc:
+                self.console.print(
+                    f"History unchanged: {exc}. Use /clear to start a new conversation.",
+                    style="warning", markup=False,
+                )
+                return False
+            kept = len(self.agent.messages)
+            self.console.print(
+                f"[success]✓  History: {before} → {kept} messages "
+                "(complete user interactions kept).[/]"
+            )
+            if kept > 6:
+                self.console.print(
+                    "The latest interaction exceeds the 6-message target; kept it intact.",
+                    style="muted",
+                )
             return False
 
         if command == "/usage":
@@ -323,7 +340,7 @@ class REPL:
         commands = [
             ("/help",           "Show this command reference"),
             ("/clear",          "Clear the entire conversation history"),
-            ("/compact",        "Keep only the most recent messages (saves tokens)"),
+            ("/compact",        "Keep recent complete interactions (target: 6 messages)"),
             ("/usage",          "Display cumulative token usage statistics"),
             ("/config",         "View effective config  (from codetrail.json + env)"),
             ("/exit",           "Exit the application  (Ctrl+D also works)"),

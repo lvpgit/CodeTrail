@@ -18,6 +18,7 @@ from codetrail.api_client import (
     ToolUseBlock,
 )
 from codetrail.config import Settings
+from codetrail.history import compact_messages
 from codetrail.prompts import build_system_prompt, tools_to_api_schema
 from codetrail.tools import (
     SubAgentTool,
@@ -384,17 +385,15 @@ class Agent:
         self._turn_count = 0
 
     def compact_history(self, keep_recent: int = 6) -> None:
-        """简单裁剪历史：仅保留最近 keep_recent 条消息，随后移除开头非 user 角色的消息。
+        """保留最近完整用户交互，并检查工具调用与结果配对。
 
-        不调用模型生成摘要，也不检查工具调用与结果是否完整配对。
+        keep_recent 是消息条数软目标；最新交互超出目标时仍完整保留。
+        非法目标或已有工具配对错误会抛出 ValueError，原历史保持不变。
+        不生成摘要，不重置累计轮数，也不修复未完成的工具执行。
         """
-        if len(self.messages) <= keep_recent:
-            return
-        removed = len(self.messages) - keep_recent
-        self.messages = self.messages[-keep_recent:]
-        # 使裁剪后的第一条消息为 user 角色。
-        while self.messages and self.messages[0].get("role") != "user":
-            self.messages.pop(0)
+        retained = compact_messages(self.messages, keep_recent)
+        removed = len(self.messages) - len(retained)
+        self.messages = retained
         logger.info("Compacted history: removed %d messages", removed)
 
     @property
