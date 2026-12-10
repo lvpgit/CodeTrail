@@ -5,8 +5,9 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
-
 
 from codetrail.utils import (
     detect_project_type,
@@ -179,6 +180,29 @@ class TestLoadAgentsMd:
 
 class TestGitHelpers:
     """Git 辅助函数在非 Git 目录中不应抛出异常。"""
+
+    def test_git_output_decoding_is_independent_of_windows_locale(self, monkeypatch) -> None:
+        """真实子进程输出中文和异常字节，stdout/stderr 都不能触发读取线程异常。"""
+        from codetrail.utils import _run_git
+
+        run = subprocess.run
+        captured = {}
+
+        def emit_bytes(command, **kwargs):
+            captured.update(kwargs)
+            captured["command"] = command
+            return run([
+                sys.executable, "-B", "-c",
+                "import sys; "
+                "sys.stdout.buffer.write(bytes.fromhex('68656c6c6f20e4b8ade69687ff')); "
+                "sys.stderr.buffer.write(bytes.fromhex('ae'))",
+            ], **kwargs)
+
+        monkeypatch.setattr("codetrail.utils.subprocess.run", emit_bytes)
+        assert _run_git("log", "--oneline") == "hello 中文\ufffd"
+        assert captured["encoding"] == "utf-8"
+        assert captured["errors"] == "replace"
+        assert "i18n.logOutputEncoding=utf-8" in captured["command"]
 
     def test_git_branch_does_not_raise(self, tmp_path: Path) -> None:
         from codetrail.utils import git_branch

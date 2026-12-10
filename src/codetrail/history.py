@@ -18,6 +18,20 @@ def compact_messages(
     if isinstance(keep_recent, bool) or not isinstance(keep_recent, int) or keep_recent <= 0:
         raise ValueError("keep_recent must be a positive integer")
 
+    starts = validate_history(messages)
+    if not messages:
+        return []
+    # 总是保留最新交互，再尝试向前纳入目标条数内的完整交互。
+    start = starts[-1]
+    for candidate in reversed(starts[:-1]):
+        if len(messages) - candidate > keep_recent:
+            break
+        start = candidate
+    return messages[start:]  # 保留最近完整用户交互，不破坏工具调用与结果的配对关系。
+
+
+def validate_history(messages: list[dict[str, Any]]) -> list[int]:
+    """检查工具交换并返回用户输入边界；不裁剪、不修改历史，可用于快照校验。"""
     starts: list[int] = []
     pending: set[str] = set()
     for index, message in enumerate(messages):
@@ -51,18 +65,9 @@ def compact_messages(
 
     if pending:
         raise ValueError("History ends with tool calls that have no results")
-    if not messages:
-        return []
-    if not starts:
+    if messages and not starts:
         raise ValueError("History has no user input to retain")
-
-    # 总是保留最新交互，再尝试向前纳入目标条数内的完整交互。
-    start = starts[-1]
-    for candidate in reversed(starts[:-1]):
-        if len(messages) - candidate > keep_recent:
-            break
-        start = candidate
-    return messages[start:]  #保留最近完整用户交互，不破坏工具调用与结果的配对关系
+    return starts
 
 
 def _tool_ids(blocks: list[dict[str, Any]], key: str, index: int) -> set[str]:

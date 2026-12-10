@@ -1,0 +1,331 @@
+"""会话命令、自动恢复和保存时机测试，全部使用临时数据库和模拟模型。"""
+
+import json
+import sqlite3
+from io import StringIO
+from unittest.mock import AsyncMock, patch
+
+import anthropic
+import pytest
+from rich.console import Console
+
+from codetrail.session_state import SessionState
+from codetrail.session_store import SessionStoreError
+from codetrail.ui import REPL, THEME
+from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
+from tests.unit.test_session_store import state_for
+
+
+@pytest.fixture
+def make_repl(settings, tmp_path):
+    def create():
+        with (
+            patch("codetrail.ui.Path.home", return_value=tmp_path),
+            patch("codetrail.ui.PromptSession"),
+        ):
+            repl = REPL(settings)
+        repl.console = Console(file=StringIO(), theme=THEME, width=180, color_system=None)
+        repl._print_welcome = lambda: None
+        repl._check_api_key = lambda: None
+        repl._run_config_wizard = AsyncMock()
+        repl._on_text = lambda text: None
+        repl.agent.callbacks.on_text = None
+        return repl
+    return create
+
+
+def test_default_restore_chooses_latest_successful_save_in_directory(make_repl, settings):
+    first = make_repl()
+    store = first.session_store
+    store.save("old", state_for("old"), settings.working_dir, settings.model)
+    newest = store.save("latest", state_for("latest"), settings.working_dir, settings.model)
+    store.save("other", state_for(), settings.working_dir / "other", settings.model)
+    restarted = make_repl()
+    restarted.agent.client = MockAPIClient([])
+    restarted._initialize_session()
+    assert restarted.session_id == "latest"
+    assert restarted.agent.export_state() == newest.state
+    assert restarted.agent.client.call_count == 0
+    assert "latest" in restarted.console.file.getvalue()
+    assert newest.updated_at in restarted.console.file.getvalue()
+    assert "Conversation history" in restarted.console.file.getvalue()
+    assert "You" in restarted.console.file.getvalue()
+    assert "reply" in restarted.console.file.getvalue()
+
+
+async def test_autosave_restart_and_continue_include_previous_history(make_repl):
+    first = make_repl()
+    first.agent.client = MockAPIClient([make_text_response("first answer")])
+    first._get_input = AsyncMock(side_effect=["first question", None])
+    await first.run()
+    first_state = first.agent.export_state()
+    restarted = make_repl()
+    client = MockAPIClient([make_text_response("second answer")])
+    restarted.agent.client = client
+    restarted._get_input = AsyncMock(side_effect=["continue", None])
+    await restarted.run()
+    assert restarted.session_id == first.session_id
+    assert client.last_messages == [*first_state.messages, {"role": "user", "content": "continue"}]
+    assert restarted.agent.turn_count == first_state.turn_count + 1
+    assert client.usage.input_tokens == first_state.usage["input_tokens"] + 10
+
+
+def test_new_preserves_previous_session_and_becomes_default(make_repl, settings):
+    repl = make_repl()
+    repl.agent.restore_state(state_for())
+    assert repl._save_session()
+    previous = repl.session_id
+    repl._handle_command("/new")
+    assert repl.session_id != previous
+    assert repl.agent.export_state() == SessionState()
+    assert repl.session_store.load(previous, settings.working_dir).state == state_for()
+    restarted = make_repl()
+    restarted._initialize_session()
+    assert restarted.session_id == repl.session_id
+
+
+def test_explicit_resume_becomes_next_default_without_model_call(make_repl, settings):
+    repl = make_repl()
+    repl.session_store.save("chosen", state_for("chosen"), settings.working_dir, "older-model")
+    repl.session_store.save("latest", state_for("latest"), settings.working_dir, settings.model)
+    repl._initialize_session()
+    repl.agent.client = MockAPIClient([])
+    repl._handle_command("/resume chosen")
+    assert repl.session_id == "chosen"
+    assert repl.agent.client.call_count == 0
+    assert settings.model == "test-model"
+    assert "older-model" in repl.console.file.getvalue()
+    assert "End of history" in repl.console.file.getvalue()
+    assert repl.session_store.latest(settings.working_dir).id == "chosen"
+
+
+def test_clear_is_persisted_and_resets_usage(make_repl, settings):
+    repl = make_repl()
+    repl.agent.restore_state(state_for())
+    assert repl._save_session()
+    session_id = repl.session_id
+    repl._handle_command("/clear")
+    assert repl.session_id == session_id
+    assert repl.agent.export_state() == SessionState()
+    assert repl.session_store.load(session_id, settings.working_dir).state == SessionState()
+
+
+def test_compact_is_persisted_without_resurrecting_removed_messages(make_repl, settings):
+    repl = make_repl()
+    state = state_for()
+    state.messages *= 5
+    repl.agent.restore_state(state)
+    assert repl._save_session()
+    repl._handle_command("/compact")
+    assert len(repl.agent.messages) == 6
+    restarted = make_repl()
+    restarted._initialize_session()
+    assert restarted.agent.messages == state.messages[-6:]
+
+
+@pytest.mark.parametrize("command", ["/new", "/resume target", "/clear"])
+def test_write_failure_blocks_switch_or_clear_and_preserves_current_state(
+    make_repl, settings, monkeypatch, command,
+):
+    repl = make_repl()
+    repl.session_store.save("target", state_for("target"), settings.working_dir, settings.model)
+    repl.agent.restore_state(state_for("current"))
+    repl._session_dirty = True
+    original_id = repl.session_id
+    original = repl.agent.export_state()
+    monkeypatch.setattr(repl.session_store, "save", lambda *args: (_ for _ in ()).throw(
+        SessionStoreError("disk full")
+    ))
+    repl._handle_command(command)
+    assert repl.session_id == original_id
+    assert repl.agent.export_state() == original
+    assert "disk full" in repl.console.file.getvalue()
+
+
+@pytest.mark.parametrize("failure", ["wrong-directory", "missing", "corrupt", "version"])
+def test_resume_failure_preserves_current_state(make_repl, settings, failure):
+    repl = make_repl()
+    directory = (
+        settings.working_dir / "other" if failure == "wrong-directory" else settings.working_dir
+    )
+    repl.session_store.save("target", state_for(), directory, settings.model)
+    if failure in ("corrupt", "version"):
+        with sqlite3.connect(repl.session_store.path) as db:
+            if failure == "corrupt":
+                db.execute("UPDATE sessions SET state_json = '{}' WHERE id = 'target'")
+            else:
+                db.execute("UPDATE sessions SET schema_version = 99 WHERE id = 'target'")
+    repl.agent.restore_state(state_for("current"))
+    original_id = repl.session_id
+    repl._handle_command("/resume " + ("missing" if failure == "missing" else "target"))
+    assert repl.session_id == original_id
+    assert repl.agent.export_state() == state_for("current")
+
+
+async def test_interrupted_tool_turn_does_not_overwrite_last_snapshot(make_repl, settings):
+    repl = make_repl()
+    saved = repl.session_store.save("existing", state_for(), settings.working_dir, settings.model)
+    repl.agent.client = MockAPIClient([
+        make_tool_use_response("Read", "tool-a", {"path": "unused"})
+    ])
+    repl.agent._execute_tools = AsyncMock(side_effect=RuntimeError("interrupted tool"))
+    repl._get_input = AsyncMock(side_effect=["run tool", None])
+    await repl.run()
+    assert repl._session_incomplete
+    assert repl.session_store.load("existing", settings.working_dir) == saved
+
+
+def test_corrupt_latest_is_reported_without_silent_fallback(make_repl, settings):
+    repl = make_repl()
+    repl.session_store.save("older", state_for(), settings.working_dir, settings.model)
+    repl.session_store.save("broken", state_for(), settings.working_dir, settings.model)
+    with sqlite3.connect(repl.session_store.path) as db:
+        db.execute("UPDATE sessions SET state_json = '{}' WHERE id = 'broken'")
+    repl._initialize_session()
+    assert repl.agent.messages == []
+    assert repl.session_id not in ("older", "broken")
+    assert "Could not restore" in repl.console.file.getvalue()
+
+
+def test_sessions_list_is_scoped_and_current_is_marked(make_repl, settings):
+    repl = make_repl()
+    repl.agent.restore_state(state_for("visible"))
+    assert repl._save_session()
+    repl.session_store.save("foreign", state_for("hidden"), settings.working_dir / "elsewhere", "m")
+    repl._handle_command("/sessions")
+    display = repl.console.file.getvalue()
+    assert repl.session_id in display
+    assert "visible" in display
+    assert "hidden" not in display
+    assert "*" in display
+
+
+async def test_restored_tool_history_is_context_and_is_not_replayed(make_repl, settings):
+    repl = make_repl()
+    state = state_for()
+    state.messages[1:1] = [
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "a", "name": "Edit", "input": {}}]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "a", "content": "edited"}]},
+    ]
+    repl.session_store.save("tools", state, settings.working_dir, settings.model)
+    client = MockAPIClient([make_text_response("continuing")])
+    repl.agent.client = client
+    repl.agent._execute_tools = AsyncMock(side_effect=AssertionError("Must not replay tools"))
+    repl._get_input = AsyncMock(side_effect=["next question", None])
+    await repl.run()
+    assert client.last_messages[:-1] == state.messages
+    repl.agent._execute_tools.assert_not_called()
+
+
+async def test_single_prompt_does_not_use_session_storage(settings):
+    from codetrail.ui import run_single_prompt
+
+    with (
+        patch("codetrail.ui.Agent") as agent,
+        patch("codetrail.ui.SessionStore", side_effect=AssertionError("Unexpected storage")),
+    ):
+        agent.return_value.run = AsyncMock(return_value="single response")
+        assert await run_single_prompt(settings, "one question") == "single response"
+
+
+async def test_restored_history_reaches_real_sdk_http_payload(make_repl, settings):
+    """运行真实 APIClient 和 SDK 序列化，以离线 HTTP transport 截获请求。"""
+    # 使用当前 SDK 自身采用的 HTTP 库，兼容旧版 httpx 与新版 httpx2。
+    from anthropic import _base_client
+
+    httpx = getattr(_base_client, "httpx2", None) or _base_client.httpx
+    repl = make_repl()
+    state = state_for("Please inspect greeting.txt")
+    state.messages[1]["content"][0]["text"] = "The file contains a greeting."
+    repl.session_store.save("saved", state, settings.working_dir, settings.model)
+    captured = []
+    events = [
+        {"type": "message_start", "message": {
+            "id": "msg_offline", "type": "message", "role": "assistant",
+            "model": "test-model", "content": [], "stop_reason": None,
+            "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 0},
+        }},
+        {"type": "content_block_start", "index": 0,
+         "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0,
+         "delta": {"type": "text_delta", "text": "offline test response"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+         "usage": {"output_tokens": 3}},
+        {"type": "message_stop"},
+    ]
+    body = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
+
+    def handle(request):
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    # 使用虚拟凭据和纯内存 transport，任何请求都不会访问网络。
+    await repl.agent.client._client.close()
+    async with anthropic.AsyncAnthropic(
+        api_key="offline-test-key", base_url="https://offline.invalid",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+    ) as sdk:
+        repl.agent.client._client = sdk
+        repl._get_input = AsyncMock(side_effect=["What did I ask before?", None])
+        await repl.run()
+
+    assert len(captured) == 1
+    assert captured[0]["messages"] == [
+        *state.messages, {"role": "user", "content": "What did I ask before?"},
+    ]
+    assert "## Conversation history" in captured[0]["system"]
+
+
+def test_history_preview_is_bounded_and_full_view_is_read_only(make_repl):
+    repl = make_repl()
+    repl.agent.client = MockAPIClient([])
+    repl.agent._execute_tools = AsyncMock(side_effect=AssertionError("Must not execute history"))
+    state = SessionState()
+    for index in range(5):
+        state.messages.extend(state_for(f"question-{index}").messages)
+    state.messages[-1]["content"][0]["text"] = "x" * 4100 + "ANSWER_TAIL"
+    state.messages[-1:-1] = [
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "call-1", "name": "Read", "input": {"path": "a.py"}}]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "call-1",
+             "content": "[red]literal[/]" + "x" * 510 + "RESULT_TAIL", "is_error": True}]},
+    ]
+    repl.agent.restore_state(state)
+    assert not repl.session_store.path.exists()
+
+    assert repl._handle_command("/history") is False
+    preview = repl.console.file.getvalue()
+    assert "question-0" not in preview
+    assert "question-1" not in preview
+    for index in (2, 3, 4):
+        assert f"question-{index}" in preview
+    assert "Recorded tool call: Read (call-1)" in preview
+    assert "Recorded tool result: call-1 (error)" in preview
+    assert "[red]literal[/]" in preview
+    assert "ANSWER_TAIL" not in preview
+    assert "RESULT_TAIL" not in preview
+    assert "/history all" in preview
+
+    repl.console.file.seek(0)
+    repl.console.file.truncate()
+    assert repl._handle_command("/history all") is False
+    full = repl.console.file.getvalue()
+    assert "question-0" in full
+    assert "ANSWER_TAIL" in full
+    assert "RESULT_TAIL" in full
+    assert repl.agent.export_state() == state
+    assert not repl.session_store.path.exists()
+    assert repl.agent.client.call_count == 0
+    repl.agent._execute_tools.assert_not_called()
+
+
+def test_history_empty_and_invalid_arguments(make_repl):
+    repl = make_repl()
+    assert repl._handle_command("/history") is False
+    assert "No conversation history yet" in repl.console.file.getvalue()
+    assert repl._handle_command("/history unexpected") is False
+    assert "Usage: /history [all]" in repl.console.file.getvalue()

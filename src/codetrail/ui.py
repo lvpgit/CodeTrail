@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import json
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
@@ -26,6 +28,8 @@ from rich.theme import Theme
 from codetrail import __version__
 from codetrail.agent import Agent, AgentCallbacks
 from codetrail.config import Settings
+from codetrail.session_state import SessionState
+from codetrail.session_store import SessionRecord, SessionStore, SessionStoreError
 from codetrail.tools import AskUserTool, ToolResult, create_tool_registry
 
 if TYPE_CHECKING:
@@ -177,9 +181,16 @@ class REPL:
         )
         self.agent = Agent(settings, self.registry, self.callbacks)
 
-        # ---- 创建使用文件保存输入历史的会话 ----
+        # 对话快照和输入历史都放在 ~/.codetrail。
         history_path = Path.home() / ".codetrail" / "history"
         history_path.parent.mkdir(parents=True, exist_ok=True)
+        # ---- 对话快照：SQLite 保存 Agent 消息，供启动恢复和 /sessions 切换 ----
+        self.session_store = SessionStore(history_path.parent / "sessions.db")
+        self.session_id = uuid.uuid4().hex
+        self._session_revision = 0       # 上次成功保存的版本；下次写入时比对，版本不符则拒绝覆盖
+        self._session_dirty = False      # 内存中的对话与上次快照不一致
+        self._session_incomplete = False # 本轮未正常结束；为真时不把中断状态写入快照
+        # ---- 输入历史：把终端敲过的内容写入文件，供上下键回看和补全 ----
         self.session: PromptSession = PromptSession(
             history=FileHistory(str(history_path)),
             auto_suggest=AutoSuggestFromHistory(),
@@ -197,6 +208,7 @@ class REPL:
         self._print_welcome()
         self._check_api_key()
         await self._run_config_wizard()
+        self._initialize_session()
 
         while True:
             try:
@@ -222,15 +234,22 @@ class REPL:
 
                 # ---- 运行 Agent ----
                 self._streaming_text = "" #(执行过程中会逐步拼接上来，只是作为一个临时变量，最终结果还是通过回调函数显示在终端的)
+                self._session_dirty = True
+                self._session_incomplete = True
                 try:
                     # agent运行过程中实时流式文本是通过ui这边的回调函数显示在终端的
                     result = await self.agent.run(user_input)
                 except KeyboardInterrupt:
                     self.console.print("\n[warning]⚠  Interrupted.[/]")
+                    self._report_unsaved_turn()
                     continue
                 except Exception as exc:
                     self.console.print(f"\n[error]✗  Error: {exc}[/]")
+                    self._report_unsaved_turn()
                     continue
+
+                self._session_incomplete = False
+                self._save_session()
 
                 # 没有流式文本时，将最终结果作为 Markdown 渲染。
                 if not self._streaming_text and result:
@@ -245,7 +264,185 @@ class REPL:
             except EOFError:
                 break
 
+        if self._session_dirty and not self._session_incomplete:
+            self._save_session()
         self.console.print("\n[dim]👋  Goodbye![/]")
+
+    def _report_unsaved_turn(self) -> None:
+        self.console.print(
+            "This turn was not saved. The last saved snapshot is unchanged; "
+            "use /clear to discard the interrupted context.", style="warning",
+        )
+
+    def _show_session(self, record: SessionRecord) -> None:
+        self.console.print(
+            f"Session {record.id}: {record.title}\nSaved: {record.updated_at}\n"
+            f"Loaded {len(record.state.messages)} messages. /new starts a fresh conversation.",
+            style="info", markup=False,
+        )
+        if record.model != self.settings.model:
+            self.console.print(
+                f"Saved model: {record.model}; continuing with current model: {self.settings.model}",
+                style="warning", markup=False,
+            )
+
+    def _adopt_session(self, record: SessionRecord) -> None:
+        # restore_state 在修改 Agent 前完成所有校验。
+        self.agent.restore_state(record.state)
+        self.session_id = record.id
+        self._session_revision = record.revision
+        self._session_dirty = False
+        self._session_incomplete = False
+        self._streaming_text = ""
+        self._show_session(record)
+        self._show_history()
+
+    def _show_history(self, show_all: bool = False) -> None:
+        """仅展示内存中的历史记录，不调用模型、工具或存储层。
+
+        默认按真正的用户输入取最近三次交互，工具结果不作为新交互。
+        默认缩短长文本和工具输出；完整模式展示当前仍保留的全部内容。
+        """
+        messages = self.agent.messages
+        if not messages:
+            self.console.print("No conversation history yet.", style="muted")
+            return
+        starts = []
+        for index, message in enumerate(messages):
+            content = message.get("content", "")
+            has_results = isinstance(content, list) and any(
+                block.get("type") == "tool_result" for block in content
+            )
+            if message["role"] == "user" and not has_results:
+                starts.append(index)
+        start = starts[-3] if not show_all and len(starts) > 3 else 0
+        shortened = False
+
+        def preview(text: str, limit: int) -> str:
+            nonlocal shortened
+            if not show_all and len(text) > limit:
+                shortened = True
+                return text[:limit] + "\n… [history preview shortened]"
+            return text
+
+        self.console.print(Rule("Conversation history — display only", style="muted"))
+        if start:
+            self.console.print(
+                f"Showing the last 3 user interactions; {len(starts) - 3} earlier hidden. "
+                "Use /history all to view all retained messages.", style="muted",
+            )
+        for message in messages[start:]:
+            role = message["role"]
+            content = message.get("content", "")
+            blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
+            for block in blocks:
+                kind = block.get("type")
+                if kind == "text" and block.get("text"):
+                    self.console.print("\nYou" if role == "user" else "\nAssistant", style="info")
+                    text = preview(block["text"], 4000)
+                    if role == "assistant":
+                        self._render_markdown(text)
+                    else:
+                        self.console.print(text, markup=False, highlight=False)
+                elif kind == "tool_use":
+                    self.console.print(
+                        f"\nRecorded tool call: {block['name']} ({block['id']})",
+                        style="muted", markup=False,
+                    )
+                    arguments = json.dumps(block["input"], ensure_ascii=False)
+                    self.console.print(preview(arguments, 500), markup=False, highlight=False)
+                elif kind == "tool_result":
+                    status = "error" if block.get("is_error") else "ok"
+                    self.console.print(
+                        f"Recorded tool result: {block['tool_use_id']} ({status})",
+                        style="muted", markup=False,
+                    )
+                    self.console.print(
+                        preview(block.get("content", ""), 500), markup=False, highlight=False,
+                    )
+        if shortened:
+            self.console.print(
+                "Some entries were shortened for display. Use /history all for full content.",
+                style="muted",
+            )
+        self.console.print(Rule("End of history", style="muted"))
+
+    def _initialize_session(self) -> None:
+        """只自动恢复当前工作目录最近保存的会话，不发起模型请求。"""
+        try:
+            # 最近会话的历史内容
+            record = self.session_store.latest(self.settings.working_dir)
+            if record is not None:
+                self._adopt_session(record)
+                return
+        except (SessionStoreError, ValueError) as exc:
+            self.console.print(f"Could not restore session: {exc}", style="warning", markup=False)
+        self.console.print(
+            f"New session: {self.session_id}. It will be saved after a completed turn.",
+            style="info",
+        )
+
+    def _save_session(self, state: SessionState | None = None) -> bool:
+        """保存失败，保留内存和旧快照；显式传入状态用于事务式清空会话。"""
+        if state is None and self._session_incomplete:
+            self._report_unsaved_turn()
+            return False
+        try:
+            record = self.session_store.save(
+                self.session_id, state if state is not None else self.agent.export_state(),
+                self.settings.working_dir, self.settings.model, self._session_revision,
+            )
+        except (SessionStoreError, ValueError) as exc:
+            self.console.print(f"Session not saved: {exc}", style="warning", markup=False)
+            return False
+        if state is not None:
+            self.agent.restore_state(record.state)
+        self._session_revision = record.revision
+        self._session_dirty = False
+        self._session_incomplete = False
+        return True
+
+    def _switch_session(self, session_id: str | None) -> None:
+        """切换前处理未保存内容；显式选中的会话保存一次，作为下次启动默认项。"""
+        try:
+            target = (
+                self.session_store.load(session_id, self.settings.working_dir)
+                if session_id else None
+            )
+            if self._session_dirty and not self._save_session():
+                return
+            # 切换到自身时不采用切换前读到的旧 revision。
+            if session_id == self.session_id:
+                target = self.session_store.load(session_id, self.settings.working_dir)
+            record = self.session_store.save(
+                target.id if target else uuid.uuid4().hex,
+                target.state if target else SessionState(),
+                self.settings.working_dir,
+                target.model if target else self.settings.model,
+                target.revision if target else 0,
+            )
+            self._adopt_session(record)
+        except (SessionStoreError, ValueError) as exc:
+            self.console.print(f"Session switch failed: {exc}", style="warning", markup=False)
+
+    def _list_sessions(self) -> None:
+        try:
+            rows = self.session_store.list_sessions(self.settings.working_dir)
+        except SessionStoreError as exc:
+            self.console.print(str(exc), style="warning", markup=False)
+            return
+        if not rows:
+            self.console.print("No saved sessions in this working directory.", style="muted")
+            return
+        table = Table(title="Sessions in current working directory")
+        for heading in ("", "ID", "Title", "Saved (UTC)"):
+            table.add_column(heading)
+        for row in rows:
+            table.add_row(
+                "*" if row["id"] == self.session_id else "",
+                Text(row["id"]), Text(row["title"]), Text(row["updated_at"]),
+            )
+        self.console.print(table)
 
     # ------------------------------------------------------------------
     # 用户输入
@@ -280,9 +477,32 @@ class REPL:
         if command in ("/exit", "/quit", "/q"):
             return True
 
+        if command == "/sessions":
+            self._list_sessions()
+            return False
+
+        if command == "/history":
+            arg = parts[1].strip().lower() if len(parts) > 1 else ""
+            if arg not in ("", "all"):
+                self.console.print("Usage: /history [all]", style="warning", markup=False)
+            else:
+                self._show_history(show_all=arg == "all")
+            return False
+
+        if command == "/new":
+            self._switch_session(None)
+            return False
+
+        if command == "/resume":
+            if len(parts) < 2 or not parts[1].strip():
+                self.console.print("Usage: /resume <session ID>", style="warning")
+            else:
+                self._switch_session(parts[1].strip())
+            return False
+
         if command == "/clear":
-            self.agent.clear_history()
-            self.console.print("[success]✓  Conversation history cleared.[/]")
+            if self._save_session(SessionState()):
+                self.console.print("[success]✓  Current conversation cleared and saved.[/]")
             return False
 
         if command == "/compact":
@@ -305,6 +525,8 @@ class REPL:
                     "The latest interaction exceeds the 6-message target; kept it intact.",
                     style="muted",
                 )
+            self._session_dirty = True
+            self._save_session()
             return False
 
         if command == "/usage":
@@ -339,14 +561,18 @@ class REPL:
 
         commands = [
             ("/help",           "Show this command reference"),
-            ("/clear",          "Clear the entire conversation history"),
+            ("/sessions",       "List saved sessions in this working directory"),
+            ("/history [all]",  "Show recent history, or all retained messages"),
+            ("/resume <ID>",    "Load a saved session without replaying tools"),
+            ("/new",            "Start a new session and keep the previous one"),
+            ("/clear",          "Clear and save the current session (including usage)"),
             ("/compact",        "Keep recent complete interactions (target: 6 messages)"),
             ("/usage",          "Display cumulative token usage statistics"),
             ("/config",         "View effective config  (from codetrail.json + env)"),
             ("/exit",           "Exit the application  (Ctrl+D also works)"),
         ]
         for cmd, desc in commands:
-            table.add_row(cmd, desc)
+            table.add_row(Text(cmd), desc)
 
         self.console.print(table)
 

@@ -2,7 +2,7 @@
 
 基于 Python 的轻量终端 Agent，通过文件操作与命令执行，辅助完成编程和本地自动化任务。
 
-CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次开发。原有 Agent 主循环、工具体系和子 Agent 能力来自上游；本项目完成命名与入口统一，并在原有 `/compact` 基础上新增完整交互裁剪和工具消息配对检查。项目遵循 MIT 许可证，原始版权声明保留在 [LICENSE](LICENSE) 中。
+CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次开发。原有 Agent 主循环、工具体系和子 Agent 能力来自上游；本项目新增完整交互裁剪、工具消息配对检查、本地会话保存与重启续聊，并改进命令超时和取消后的进程清理。项目遵循 MIT 许可证，原始版权声明保留在 [LICENSE](LICENSE) 中。
 
 ## 当前能力
 
@@ -11,10 +11,38 @@ CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次
 - 并发调度只读工具，顺序执行其他工具；交互模式支持人工批准。
 - 将任务委托给独立消息上下文的子 Agent。
 - 显示累计 Token 用量，提供 `/help`、`/clear`、`/compact`、`/usage`、`/config`、`/exit`。
+- 按工作目录自动恢复最近保存的会话，通过 `/sessions`、`/resume <ID>`、`/new` 管理会话。
 
 典型任务包括修改 Python 函数并运行已有测试、整理 Markdown 文档、通过脚本处理本地 CSV/JSON 文件。具体能力取决于模型、工具、权限和本地环境。
 
-当前 `/compact` 是消息裁剪，不生成摘要；模型对话保存在内存中，尚不支持完整会话保存与恢复。人工批准和危险命令规则不提供系统沙箱隔离。
+当前 `/compact` 是消息裁剪，不生成摘要。交互模式在内存中运行对话，并将可恢复的快照保存到 SQLite；不支持恢复执行到一半的工具或审核界面。人工批准和危险命令规则不提供系统沙箱隔离。
+
+### 会话保存与重启续聊
+
+默认数据库为 `~/.codetrail/sessions.db`（Windows 通常为 `C:\Users\用户名\.codetrail\sessions.db`），使用 Python 标准库 SQLite，不需要额外数据库服务。
+
+启动交互模式时，自动加载**当前工作目录最近一次成功保存的会话**，显示 ID、标题、保存时间和消息数。目录按解析后的绝对路径匹配，Windows 同时规范大小写；不会自动混入其他目录的上下文。无记录时创建内存中的新会话，首次正常返回并通过消息校验后保存。最新记录损坏或版本不支持时明确提示并开启新会话，不静默改用更早记录。
+
+| 命令 | 行为 |
+|---|---|
+| `/sessions` | 按保存时间倒序列出当前工作目录会话，`*` 标记当前项 |
+| `/history`、`/history all` | 查看最近 3 次用户交互，或当前保留的全部历史内容 |
+| `/resume <ID>` | 使用列表中的完整 ID 加载会话，并保存一次以记录选择，成为下次启动默认项 |
+| `/new` | 新建并保存空会话，旧会话保留，新会话成为下次启动默认项 |
+| `/compact` | 裁剪当前上下文并保存，重启后不会重新引入被裁掉的消息 |
+| `/clear` | 清空当前会话的消息、轮数和用量，并覆盖其已保存状态；失败时保持当前内存状态 |
+
+恢复只加载数据，不调用模型、不重放工具。只有新的用户输入才会触发下一次请求。使用当前配置创建的客户端、工具和系统提示词；历史模型名与当前配置不同时提示差异，不自动修改模型、凭据或批准设置。单次 `-p` 模式保持原行为，不自动保存或恢复会话。
+
+启动恢复或 `/resume` 切换后，会在终端自动展示最近 3 次用户输入及后续回复，以分隔线区分历史和新对话。工具调用及结果标记为历史记录；默认每段文本最多显示 4000 字符，工具参数和结果各显示 500 字符，超出时提示查看 `/history all`。这些限制只影响显示，不会裁剪 `messages` 或数据库；完整模式也不能找回已被 `/compact` 或 `/clear` 移除的内容。
+
+快照包含消息、累计模型调用轮数与 Token 用量，以及会话 ID、标题、项目目录、模型名、时间和格式版本。标题从首条输入截取，不调用模型生成；不序列化整个 Agent 或 Settings，也不把配置中的 API Key 保存为快照字段。消息正文和工具结果本身仍会原样保存。统计恢复到最近快照的数值，不代表完整计费账单。
+
+每次 `agent.run()` 正常返回且消息校验通过后自动保存；正常返回不等于任务成功，工具错误和用户拒绝也可以构成合法历史。异常或中断不覆盖上一份快照。切换前若有未保存内容会先尝试保存；失败则保持当前会话。中断上下文无法保存时可用 `/clear` 显式丢弃，或重启恢复上次快照。
+
+数据库事务失败时保留旧记录并提示，内存对话仍可用。`revision` 检查会拒绝过期终端覆盖其他终端刚保存的版本，不提供并发合并功能。每个会话仅保留最新快照，不是完整消息归档或多版本检查点；恢复前已发生的文件修改不会回滚。运行中的子 Agent、协程位置和待批准动作不持久化，只有主 Agent 已接收的子任务结果随消息保存。
+
+阅读顺序：[session_state.py](src/codetrail/session_state.py) 定义可恢复数据与校验 → [session_store.py](src/codetrail/session_store.py) 负责事务存储 → [agent.py](src/codetrail/agent.py) 导出与恢复 → [ui.py](src/codetrail/ui.py) 控制保存和切换时机。
 
 ### 上下文裁剪规则
 
@@ -28,7 +56,7 @@ CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次
 
 例如 `[用户输入, 工具调用 A, 工具结果 A, 最终回答]` 共 4 条消息，以 2 条为目标时仍保留全部 4 条；原来的直接切片会只留下工具结果和回答。
 
-实现见 [history.py](src/codetrail/history.py)，入口见 [Agent.compact_history](src/codetrail/agent.py)。这项改进只保证裁剪边界和工具配对，不是完整 API 格式校验，不修复中断任务，也没有实现自动摘要、长期记忆或会话恢复。
+实现见 [history.py](src/codetrail/history.py)，入口见 [Agent.compact_history](src/codetrail/agent.py)。这项改进只保证裁剪边界和工具配对，不是完整 API 格式校验，不修复中断任务，也没有实现自动摘要或跨会话长期记忆。
 
 ### 命令执行可靠性
 
@@ -100,6 +128,7 @@ codetrail --help
 | 项目配置 | `./codetrail.json`，位于指定工作目录 |
 | 全局配置 | `~/.codetrail/codetrail.json` |
 | 终端输入历史 | `~/.codetrail/history` |
+| 会话快照数据库 | `~/.codetrail/sessions.db` |
 
 Windows 上 `~` 对应用户主目录。输入历史用于回溯已输入的文本，不是模型的完整对话记录。
 
@@ -125,6 +154,8 @@ src/codetrail/
 ├── api_client.py        # Anthropic 流式接口
 ├── agent.py             # 主循环、消息历史、工具调度
 ├── history.py           # 完整交互裁剪与工具消息配对检查
+├── session_state.py     # 会话快照数据与加载校验
+├── session_store.py     # SQLite 会话保存、加载与目录隔离
 ├── sub_agent.py         # 子 Agent
 ├── prompts.py           # 系统提示词
 ├── ui.py                # 终端展示、输入与人工批准
@@ -160,4 +191,12 @@ python -m pytest tests/unit/tools/test_bash_tool.py tests/unit/tools/test_bash_c
 
 其中模拟测试覆盖超时、取消、重复取消、启动竞态和清理失败；Windows 集成测试创建只进行等待的 Python 父子进程，检查超时或取消后进程退出、下一条命令可执行。受限环境可能禁止进程树终止，需在具备相应权限的本地终端运行；非 Windows 平台跳过这两项集成测试。
 
-会话恢复、Token 预算等后续功能，在实现和验证后再记录为新增能力。`pic/` 中保留的是上游展示资源，未作为 CodeTrail 的运行验证或新品牌图标。
+会话持久化可用临时数据库和模拟模型离线验证：
+
+```bash
+python -m pytest tests/unit/test_session_store.py tests/unit/test_session_ui.py -q
+```
+
+测试覆盖独立 Python 进程读取、自动恢复最近会话、目录隔离、重启续聊、工具不重放、清空与裁剪后重启、事务写入失败、数据损坏、格式版本与并发覆盖冲突。测试不会读写真实用户的会话数据库，也不调用付费模型。
+
+Token 预算、中断任务恢复等后续功能，在实现和验证后再记录为新增能力。`pic/` 中保留的是上游展示资源，未作为 CodeTrail 的运行验证或新品牌图标。

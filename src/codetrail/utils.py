@@ -67,13 +67,16 @@ def truncate_output(text: str, max_chars: int = MAX_RESULT_CHARS) -> str:
 def _run_git(*args: str, cwd: Path | None = None) -> str:
     """运行 git 命令并返回去除首尾空白的 stdout。
 
-    args 为命令参数，cwd 为工作目录。找不到命令、非零退出、超时等失败情况返回空字符串。
+    args 为命令参数，cwd 为工作目录。显式以 UTF-8 解码，避免 Windows 默认 GBK
+    导致 subprocess 读取线程报错；异常字节替换显示。命令失败时返回空字符串。
     """
     try:
         result = subprocess.run(
-            ["git", "--no-pager", *args],
+            ["git", "--no-pager", "-c", "i18n.logOutputEncoding=utf-8", *args],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             cwd=cwd or Path.cwd(),
             timeout=10,
         )

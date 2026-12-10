@@ -38,6 +38,21 @@ Key principles:
 - When delegating sub-tasks, use the Task tool to spawn focused sub-agents.
 """
 
+CONVERSATION_INSTRUCTIONS = """\
+The messages supplied with this request are the available conversation history.
+They may include earlier turns restored from this project's saved session after
+the application restarted. You can use these messages directly; a restart does
+not make the supplied history unavailable.
+When asked about earlier requests or actions, consult the preceding user messages,
+assistant messages, and tool results before answering. Do not infer what the user
+asked from Git status or filenames when the actual conversation is available.
+Earlier assistant claims about having no history may be mistaken; check the
+actual messages rather than repeating those claims.
+If the requested information is absent from the supplied history, say that this
+specific information is unavailable. Do not invent memories or claim access to
+other sessions or messages that were cleared or compacted away.
+"""
+
 TOOL_INSTRUCTIONS = """\
 You have access to a set of tools.  Call them by emitting tool_use blocks.
 Rules:
@@ -76,7 +91,7 @@ def build_system_prompt(
     每次用户输入开始时调用，以刷新工作目录与 Git 等动态上下文。
     """
     cwd = settings.working_dir
-    sections: list[str] = [CORE_IDENTITY]
+    sections: list[str] = [CORE_IDENTITY, "## Conversation history\n" + CONVERSATION_INSTRUCTIONS]
 
     # ---- 环境上下文 ----
     platform = "Windows" if os.name == "nt" else "Unix"

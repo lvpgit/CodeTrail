@@ -214,6 +214,7 @@ def test_compact_command_reports_actual_outcome(agent, case):
     output = StringIO()
     repl = REPL.__new__(REPL)
     repl.agent = agent
+    repl._save_session = lambda: True  # 本用例只验证裁剪提示；持久化另有集成测试。
     repl.console = Console(file=output, theme=THEME, width=160, color_system=None)
 
     assert repl._handle_command("/compact") is False

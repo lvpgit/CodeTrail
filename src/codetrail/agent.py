@@ -15,11 +15,13 @@ from codetrail.api_client import (
     AssistantResponse,
     StreamEvent,
     TextBlock,
+    TokenUsage,
     ToolUseBlock,
 )
 from codetrail.config import Settings
 from codetrail.history import compact_messages
 from codetrail.prompts import build_system_prompt, tools_to_api_schema
+from codetrail.session_state import SessionState, USAGE_KEYS
 from codetrail.tools import (
     SubAgentTool,
     ToolRegistry,
@@ -383,6 +385,22 @@ class Agent:
         """清空消息历史并重置轮数计数器。"""
         self.messages.clear()
         self._turn_count = 0
+
+    def export_state(self) -> SessionState:
+        """导出经过校验的独立快照，不包含客户端、配置和工具实例。"""
+        return SessionState.from_dict({
+            "messages": self.messages,
+            "turn_count": self._turn_count,
+            "usage": {key: getattr(self.client.usage, key) for key in USAGE_KEYS},
+        })
+
+    def restore_state(self, state: SessionState) -> None:
+        """先完整校验再替换数据；不调用模型或重放历史工具。"""
+        checked = SessionState.from_dict(state.to_dict())
+        usage = TokenUsage(**checked.usage)
+        self.messages = checked.messages
+        self._turn_count = checked.turn_count
+        self.client.usage = usage
 
     def compact_history(self, keep_recent: int = 6) -> None:
         """保留最近完整用户交互，并检查工具调用与结果配对。
