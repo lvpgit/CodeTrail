@@ -1,0 +1,310 @@
+"""封装 Anthropic 协议客户端，提供异步流、重试辅助函数和累计 Token 统计。
+
+可连接提供 Anthropic 兼容接口的服务。stream_message 产生 text、thinking、tool_use_start 和 done 等事件。自定义重试辅助函数针对 429、5xx 和连接异常；流消费阶段位于该辅助函数之外。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from typing import Any, AsyncGenerator
+
+import anthropic
+
+from codetrail.config import Settings
+
+logger = logging.getLogger("codetrail")
+
+
+# ============================================================================
+# Token 用量统计
+# ============================================================================
+
+@dataclass
+class TokenUsage:
+    """会话累计 Token 统计，记录 Anthropic API 返回的四类用量。"""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_creation_tokens: int = 0
+
+    @property
+    def total(self) -> int:
+        """输入与输出 Token 数之和。"""
+        return self.input_tokens + self.output_tokens
+
+    def add(self, usage: dict[str, Any]) -> None:
+        """将 usage 字典中的 input_tokens、output_tokens、cache_read_input_tokens 等计数累加到会话统计。"""
+        self.input_tokens += usage.get("input_tokens", 0)
+        self.output_tokens += usage.get("output_tokens", 0)
+        self.cache_read_tokens += usage.get("cache_read_input_tokens", 0)
+        self.cache_creation_tokens += usage.get("cache_creation_input_tokens", 0)
+
+    def summary(self) -> str:
+        """生成单行用量摘要，例如 in=1,234 | out=567 | cache_read=890。"""
+        parts = [f"in={self.input_tokens:,}", f"out={self.output_tokens:,}"]
+        if self.cache_read_tokens:
+            parts.append(f"cache_read={self.cache_read_tokens:,}")
+        return " | ".join(parts)
+
+
+# ============================================================================
+# 流事件与响应类型
+# ============================================================================
+
+@dataclass
+class StreamEvent:
+    """一次流式事件。
+
+    type 可为 text、thinking、tool_use_start、thinking_start 或 done；data 保存文本或其他载荷，done 携带完整 AssistantResponse。
+    """
+    type: str
+    data: Any = None
+
+
+@dataclass
+class ToolUseBlock:
+    """解析后的 tool_use 块，包含调用 id、工具 name 和参数字典 input。"""
+    id: str
+    name: str
+    input: dict[str, Any]
+
+
+@dataclass
+class TextBlock:
+    """模型返回的文本内容块。"""
+    text: str
+
+
+@dataclass
+class ThinkingBlock:
+    """扩展思考内容块，本项目仅用于显示。"""
+    thinking: str
+
+
+@dataclass
+class AssistantResponse:
+    """流结束后的完整响应，包含内容块、停止原因和本次 Token 用量。"""
+    content_blocks: list[TextBlock | ToolUseBlock | ThinkingBlock]
+    stop_reason: str
+    usage: dict[str, Any]
+
+    @property
+    def text(self) -> str:
+        """将响应中的所有 TextBlock 文本连接为一个字符串。"""
+        return "".join(
+            b.text for b in self.content_blocks if isinstance(b, TextBlock)
+        )
+
+    @property
+    def tool_uses(self) -> list[ToolUseBlock]:
+        """提取响应中的全部 ToolUseBlock 实例。"""
+        return [b for b in self.content_blocks if isinstance(b, ToolUseBlock)]
+
+    @property
+    def has_tool_use(self) -> bool:
+        """当停止原因为 tool_use 时返回 True。"""
+        return self.stop_reason == "tool_use"
+
+
+# ============================================================================
+# API 客户端
+# ============================================================================
+
+class APIClient:
+    """Anthropic Messages API 的异步流式客户端。
+
+    每个 Agent 会话创建一次，子 Agent 共享父客户端以累计用量。settings 提供凭据、模型和超时；没有可用凭据时抛出 ValueError。
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.usage = TokenUsage()
+        self._client = self._build_client()
+
+    def _build_client(self) -> anthropic.AsyncAnthropic:
+        """构造底层异步 Anthropic SDK 客户端；没有可用凭据时抛出 ValueError。"""
+        api_key = self.settings.effective_api_key
+        if not api_key:
+            raise ValueError(
+                "No API key found. Set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN."
+            )
+
+        kwargs: dict[str, Any] = {
+            "api_key": api_key,
+            "timeout": self.settings.timeout,
+        }
+        if self.settings.base_url:
+            kwargs["base_url"] = self.settings.base_url
+
+        return anthropic.AsyncAnthropic(**kwargs)
+
+    # ------------------------------------------------------------------
+    # 流式消息调用
+    # ------------------------------------------------------------------
+
+    async def stream_message(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> AsyncGenerator[StreamEvent, None]:
+        """发送流式 Messages 请求，随模型输出产生 StreamEvent。
+
+        参数 messages 为 Anthropic 格式消息历史，system 为系统提示词字符串或内容块列表，tools 为可选工具 schema 列表。正常完成时最后产生 done 事件，其 data 为完整 AssistantResponse。其他事件包括 text、thinking 和 tool_use_start。
+        """
+        request: dict[str, Any] = {
+            "model": self.settings.model,
+            "max_tokens": self.settings.max_tokens,
+            "messages": messages,
+            "system": system,
+        }
+        if tools:
+            request["tools"] = tools
+
+        stream_ctx = await self._call_with_retry(request)
+
+        # 消费流并逐个向调用方产生事件。
+        # get_final_message() 必须在 async with 内调用，
+        # 保证流上下文仍然打开；在 __aexit__ 后调用时，
+        # 某些 SDK 版本可能返回已关闭或只累积了一部分的对象，
+        # 导致内容块缺失。
+        async with stream_ctx as stream:
+            async for event in stream:
+                etype = event.type
+
+                if etype == "content_block_start":
+                    block = event.content_block
+                    if block.type == "tool_use":
+                        yield StreamEvent("tool_use_start", block.name)
+                    elif block.type == "thinking":
+                        yield StreamEvent("thinking_start")
+
+                elif etype == "content_block_delta":
+                    delta = event.delta
+                    if delta.type == "text_delta":
+                        yield StreamEvent("text", delta.text)
+                    elif delta.type == "thinking_delta":
+                        yield StreamEvent("thinking", delta.thinking)
+
+            # 在流上下文仍然打开时获取完整消息；
+            # 上面的 async for 已消费完原始事件，
+            # 但上下文管理器尚未调用 __aexit__。
+            final_message = await stream.get_final_message()
+
+        content_blocks = self._parse_content_blocks(final_message)
+        usage_dict = self._extract_usage(final_message)
+
+        assistant_resp = AssistantResponse(
+            content_blocks=content_blocks,
+            stop_reason=final_message.stop_reason,
+            usage=usage_dict,
+        )
+        yield StreamEvent("done", assistant_resp)
+
+    # ------------------------------------------------------------------
+    # 响应解析辅助函数
+    # ------------------------------------------------------------------
+
+    def _parse_content_blocks(
+        self, message: Any
+    ) -> list[TextBlock | ToolUseBlock | ThinkingBlock]:
+        """将 SDK 最终 Message 的内容转换为 TextBlock、ToolUseBlock 或 ThinkingBlock 列表。"""
+        blocks: list[TextBlock | ToolUseBlock | ThinkingBlock] = []
+        for block in message.content:
+            if block.type == "text":
+                blocks.append(TextBlock(text=block.text))
+            elif block.type == "tool_use":
+                blocks.append(ToolUseBlock(
+                    id=block.id, name=block.name, input=block.input,
+                ))
+            elif block.type == "thinking":
+                blocks.append(ThinkingBlock(thinking=block.thinking))
+        return blocks
+
+    def _extract_usage(self, message: Any) -> dict[str, Any]:
+        """从 SDK 最终消息提取本次 Token 用量，并累加到 self.usage；返回本次调用的用量字典。"""
+        usage_dict: dict[str, Any] = {}
+        if hasattr(message, "usage") and message.usage:
+            u = message.usage
+            usage_dict = {
+                "input_tokens": getattr(u, "input_tokens", 0),
+                "output_tokens": getattr(u, "output_tokens", 0),
+                "cache_read_input_tokens": getattr(
+                    u, "cache_read_input_tokens", 0
+                ),
+                "cache_creation_input_tokens": getattr(
+                    u, "cache_creation_input_tokens", 0
+                ),
+            }
+            self.usage.add(usage_dict)
+        return usage_dict
+
+    # ------------------------------------------------------------------
+    # 重试包装
+    # ------------------------------------------------------------------
+
+    async def _call_with_retry(
+        self,
+        request: dict[str, Any],
+        max_retries: int = 3,
+    ) -> Any:
+        """为可恢复错误提供指数退避重试包装。
+
+        捕获限流 429、服务端 5xx 和连接异常；其他 4xx 立即向外抛出。实际流消费在调用方进行。
+        """
+        last_error: Exception | None = None
+        for attempt in range(max_retries + 1):
+            try:
+                return self._client.messages.stream(**request)
+            except anthropic.RateLimitError as exc:
+                last_error = exc
+                wait = min(2 ** attempt * 5, 60)
+                logger.warning(
+                    "Rate limited (attempt %d/%d), retrying in %ds",
+                    attempt + 1, max_retries + 1, wait,
+                )
+                await asyncio.sleep(wait)
+            except anthropic.APIStatusError as exc:
+                if exc.status_code >= 500:
+                    last_error = exc
+                    wait = min(2 ** attempt * 2, 30)
+                    logger.warning(
+                        "Server error %d (attempt %d/%d), retrying in %ds",
+                        exc.status_code, attempt + 1, max_retries + 1, wait,
+                    )
+                    await asyncio.sleep(wait)
+                else:
+                    raise  # 非 429 的其他 4xx 不重试
+            except anthropic.APIConnectionError as exc:
+                last_error = exc
+                wait = min(2 ** attempt * 2, 30)
+                logger.warning(
+                    "Connection error (attempt %d/%d), retrying in %ds",
+                    attempt + 1, max_retries + 1, wait,
+                )
+                await asyncio.sleep(wait)
+        raise last_error  # type: ignore[misc]
+
+    # ------------------------------------------------------------------
+    # 等待完整响应的便捷接口
+    # ------------------------------------------------------------------
+
+    async def send_message(
+        self,
+        messages: list[dict[str, Any]],
+        system: str,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> AssistantResponse:
+        """等待完整响应的便捷接口。
+
+        内部仍消费 stream_message；messages 为历史，system 为提示词，tools 为可选工具 schema，最终返回完整 AssistantResponse。
+        """
+        resp: AssistantResponse | None = None
+        async for event in self.stream_message(messages, system, tools):
+            if event.type == "done":
+                resp = event.data
+        assert resp is not None, "stream_message must yield a 'done' event"
+        return resp

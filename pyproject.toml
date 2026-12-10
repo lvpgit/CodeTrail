@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "codetrail"
+version = "0.1.0"
+description = "A lightweight terminal agent for coding and local automation"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+authors = [{ name = "Nanocode Contributors" }]
+maintainers = [{ name = "CodeTrail Contributors" }]
+
+dependencies = [
+    "anthropic>=0.40.0",
+    "rich>=13.0",
+    "prompt-toolkit>=3.0",
+    "click>=8.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "pytest-mock>=3.0",
+    "ruff>=0.3",
+]
+
+[project.scripts]
+codetrail = "codetrail.main:cli"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/codetrail"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP", "B", "SIM", "RUF"]

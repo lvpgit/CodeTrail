@@ -1,0 +1,1112 @@
+"""终端界面：交互 REPL、流式展示和权限确认。
+
+REPL 使用 prompt-toolkit 的输入历史和 Rich 展示对话、工具状态及子任务进度；run_single_prompt 执行单次输入。依赖 Rich >=13.0 和 prompt-toolkit >=3.0。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import difflib
+import sys
+from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+from prompt_toolkit import PromptSession
+from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+from prompt_toolkit.formatted_text import HTML
+from prompt_toolkit.history import FileHistory
+from rich.console import Console
+from rich.markdown import Markdown
+from rich.panel import Panel
+from rich.rule import Rule
+from rich.table import Table
+from rich.text import Text
+from rich.theme import Theme
+
+from codetrail import __version__
+from codetrail.agent import Agent, AgentCallbacks
+from codetrail.config import Settings
+from codetrail.tools import AskUserTool, ToolResult, create_tool_registry
+
+if TYPE_CHECKING:
+    from codetrail.codetrail_config import CodeTrailConfig
+
+
+# ============================================================================
+# 终端主题
+# ============================================================================
+
+THEME = Theme({
+    # 基础信息与结构样式
+    "info":          "bold cyan",
+    "warning":       "bold yellow",
+    "error":         "bold red",
+    "success":       "bold green",
+    "dim":           "dim white",
+    "muted":         "grey50",
+
+    # 工具分类颜色
+    "tool.name":     "bold magenta",
+    "tool.read":     "bold cyan",
+    "tool.write":    "bold yellow",
+    "tool.system":   "bold blue",
+    "tool.agent":    "bold bright_magenta",
+    "tool.ok":       "green",
+    "tool.err":      "red",
+
+    # 子 Agent 展示
+    "agent.border":  "bright_magenta",
+    "agent.label":   "bold bright_magenta",
+    "agent.type":    "magenta",
+    "agent.turn":    "dim magenta",
+
+    # 配置展示
+    "cfg.key":       "bold cyan",
+    "cfg.value":     "bright_white",
+    "cfg.source":    "dim cyan",
+    "cfg.missing":   "dim red",
+
+    # 输入与交互
+    "prompt":        "bold blue",
+    "perm.allow":    "bold green",
+    "perm.deny":     "bold red",
+    "perm.always":   "bold bright_green",
+})
+"""终端界面的 Rich 主题。
+
+包括信息/警告/错误/成功等基础样式，tool.* 工具分类样式，agent.* 子任务样式，以及 prompt、perm.allow、perm.deny、perm.always 等交互样式。
+"""
+
+
+# ============================================================================
+# 工具分类辅助函数
+# ============================================================================
+
+#: 工具名称到展示类别样式的映射。
+_TOOL_STYLES: dict[str, str] = {
+    "Read":    "tool.read",
+    "Glob":    "tool.read",
+    "Grep":    "tool.read",
+    "ListDir": "tool.read",
+    "Bash":    "tool.system",
+    "Write":   "tool.write",
+    "Edit":    "tool.write",
+    "AskUser": "tool.name",
+    "Task":    "tool.agent",
+}
+
+#: 工具名称到前置图标的映射。
+_TOOL_ICONS: dict[str, str] = {
+    "Read":    "📄",
+    "Glob":    "🔍",
+    "Grep":    "🔎",
+    "ListDir": "📂",
+    "Bash":    "⚡",
+    "Write":   "✏️ ",
+    "Edit":    "🔧",
+    "AskUser": "❓",
+    "Task":    "🤖",
+}
+
+
+def _tool_style(name: str) -> str:
+    """返回指定工具名对应的 Rich 样式标签。"""
+    return _TOOL_STYLES.get(name, "tool.name")
+
+
+def _tool_icon(name: str) -> str:
+    """返回指定工具名对应的展示图标。"""
+    return _TOOL_ICONS.get(name, "🔩")
+
+
+def _format_tool_summary(tool_name: str, input_data: dict[str, Any]) -> str:
+    """根据 tool_name 和 input_data 生成便于阅读的单行调用摘要，通常不超过约 100 个字符。"""
+    if tool_name == "Bash":
+        return input_data.get("command", "")[:100]
+    if tool_name in ("Read", "Write", "Edit"):
+        return input_data.get("path", "")[:100]
+    if tool_name in ("Grep",):
+        pattern = input_data.get("pattern", "")[:50]
+        path    = input_data.get("path", "")[:30]
+        return f"{pattern!r}  in {path}" if path else f"{pattern!r}"
+    if tool_name == "Glob":
+        return input_data.get("pattern", "")[:80]
+    if tool_name == "Task":
+        return input_data.get("description", input_data.get("prompt", ""))[:80]
+    return str(input_data)[:100]
+
+
+# ============================================================================
+# 交互式 REPL
+# ============================================================================
+
+class REPL:
+    """CodeTrail 的交互式读取、执行和显示循环。
+
+    管理 ToolRegistry、Agent、带文件历史的 PromptSession 和 Rich Console。支持 /help、/clear、/compact、/usage、/config、/exit 等命令。settings 为运行配置，json_cfg 为可选的已加载 JSON 配置。
+    """
+
+    def __init__(self, settings: Settings, json_cfg: "CodeTrailConfig | None" = None) -> None:
+        self.settings = settings
+        self._json_cfg = json_cfg          # 已加载的 CodeTrailConfig，可能为 None
+        self.console = Console(theme=THEME, highlight=True)
+        self._streaming_text: str = ""
+
+        # ---- 创建工具注册表 ----
+        self.registry = create_tool_registry()
+
+        # ---- 注入 AskUser 回调 ----
+        # AskUser 允许 Agent 在循环中向用户提问。
+        # 在创建 Agent 前注入异步回调。
+        for tool in self.registry.all_tools:
+            if isinstance(tool, AskUserTool):
+                tool.ask_callback = self._ask_user_callback
+
+        # ---- 创建带界面回调的 Agent ----
+        self.callbacks = AgentCallbacks(
+            on_text=self._on_text,
+            on_thinking=self._on_thinking,
+            on_tool_start=self._on_tool_start,
+            on_tool_end=self._on_tool_end,
+            ask_permission=self._ask_permission,
+            ask_user=self._ask_user_callback,
+            on_turn_complete=self._on_turn_complete,
+            on_sub_agent_progress=self._on_sub_agent_progress,
+            on_sub_agent_tool_start=self._on_sub_agent_tool_start,
+            on_sub_agent_tool_end=self._on_sub_agent_tool_end,
+        )
+        self.agent = Agent(settings, self.registry, self.callbacks)
+
+        # ---- 创建使用文件保存输入历史的会话 ----
+        history_path = Path.home() / ".codetrail" / "history"
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        self.session: PromptSession = PromptSession(
+            history=FileHistory(str(history_path)),
+            auto_suggest=AutoSuggestFromHistory(),
+        )
+
+    # ------------------------------------------------------------------
+    # 主事件循环
+    # ------------------------------------------------------------------
+
+    async def run(self) -> None:
+        """运行 REPL 直到用户退出。
+
+        通过线程池等待输入，分发斜杠命令，调用 Agent 并显示流文本和工具状态，同时处理 Ctrl+C 中断与 Ctrl+D/EOF。
+        """
+        self._print_welcome()
+        self._check_api_key()
+        await self._run_config_wizard()
+
+        while True:
+            try:
+                user_input = await self._get_input()
+                if user_input is None:
+                    break  # EOF：用户按下 Ctrl+D
+
+                user_input = user_input.strip()
+                if not user_input:
+                    continue  # 空行：不执行操作
+
+                # ---- 分发斜杠命令 ----
+                if user_input.startswith("/"):
+                    should_exit = self._handle_command(user_input)
+                    if should_exit:
+                        break
+                    continue
+
+                # ---- 回答前的分隔线 ----
+                self.console.print(
+                    Rule(style="muted"),
+                )
+
+                # ---- 运行 Agent ----
+                self._streaming_text = "" #(执行过程中会逐步拼接上来，只是作为一个临时变量，最终结果还是通过回调函数显示在终端的)
+                try:
+                    # agent运行过程中实时流式文本是通过ui这边的回调函数显示在终端的
+                    result = await self.agent.run(user_input)
+                except KeyboardInterrupt:
+                    self.console.print("\n[warning]⚠  Interrupted.[/]")
+                    continue
+                except Exception as exc:
+                    self.console.print(f"\n[error]✗  Error: {exc}[/]")
+                    continue
+
+                # 没有流式文本时，将最终结果作为 Markdown 渲染。
+                if not self._streaming_text and result:
+                    self._render_markdown(result)
+                elif self._streaming_text:
+                    # 流式文本后补充换行。
+                    self.console.print()
+
+            except KeyboardInterrupt:
+                self.console.print("\n[dim]Ctrl+C — exiting.[/]")
+                break
+            except EOFError:
+                break
+
+        self.console.print("\n[dim]👋  Goodbye![/]")
+
+    # ------------------------------------------------------------------
+    # 用户输入
+    # ------------------------------------------------------------------
+
+    async def _get_input(self) -> str | None:
+        """在线程池内调用同步 PromptSession.prompt，避免等待输入时阻塞事件循环。
+
+        返回用户文本；EOF/Ctrl+D 时返回 None。
+        """
+        try:
+            loop = asyncio.get_running_loop()
+            text = await loop.run_in_executor(
+                None,
+                lambda: self.session.prompt("\n❯ ", multiline=False),
+            )
+            return text
+        except EOFError:
+            return None
+        except KeyboardInterrupt:
+            raise  # 由调用方处理 Ctrl+C 退出
+
+    # ------------------------------------------------------------------
+    # 斜杠命令分发
+    # ------------------------------------------------------------------
+
+    def _handle_command(self, cmd: str) -> bool:
+        """分发以 / 开头的完整命令 cmd；返回 True 表示退出 REPL，False 表示继续。"""
+        parts = cmd.strip().split(maxsplit=1)
+        command = parts[0].lower()
+
+        if command in ("/exit", "/quit", "/q"):
+            return True
+
+        if command == "/clear":
+            self.agent.clear_history()
+            self.console.print("[success]✓  Conversation history cleared.[/]")
+            return False
+
+        if command == "/compact":
+            self.agent.compact_history()
+            self.console.print("[success]✓  History compacted (recent messages kept).[/]")
+            return False
+
+        if command == "/usage":
+            self._print_usage_table()
+            return False
+
+        if command == "/help":
+            self._print_help_table()
+            return False
+
+        if command == "/config":
+            arg = parts[1].strip() if len(parts) > 1 else ""
+            self._handle_config_command(arg)
+            return False
+
+        self.console.print(f"[warning]⚠  Unknown command: [bold]{command}[/][/]")
+        self._print_help_table()
+        return False
+
+    def _print_help_table(self) -> None:
+        """以表格显示可用的斜杠命令。"""
+        table = Table(
+            show_header=True,
+            header_style="bold cyan",
+            border_style="cyan",
+            title="Available Commands",
+            title_style="bold cyan",
+            padding=(0, 1),
+        )
+        table.add_column("Command",     style="bold", no_wrap=True)
+        table.add_column("Description", style="white")
+
+        commands = [
+            ("/help",           "Show this command reference"),
+            ("/clear",          "Clear the entire conversation history"),
+            ("/compact",        "Keep only the most recent messages (saves tokens)"),
+            ("/usage",          "Display cumulative token usage statistics"),
+            ("/config",         "View effective config  (from codetrail.json + env)"),
+            ("/exit",           "Exit the application  (Ctrl+D also works)"),
+        ]
+        for cmd, desc in commands:
+            table.add_row(cmd, desc)
+
+        self.console.print(table)
+
+    def _handle_config_command(self, arg: str) -> None:
+        """处理 /config 后的 arg。
+
+        空参数显示合并后配置；set KEY VALUE 修改本地配置；global KEY VALUE 修改全局配置；unset KEY 删除本地字段；path 显示配置路径。
+        """
+        from codetrail.codetrail_config import (
+            GLOBAL_CONFIG_PATH,
+            CodeTrailConfig,
+            _KNOWN_FIELDS,
+            local_config_path,
+            set_config_value,
+            unset_config_value,
+        )
+
+        tokens = arg.split() if arg else []
+
+        # /config：显示生效配置
+        if not tokens:
+            self._print_config_table()
+            return
+
+        sub = tokens[0].lower()
+
+        # /config path：显示配置路径
+        if sub == "path":
+            local = local_config_path(self.settings.working_dir)
+            self.console.print(
+                f"[cfg.key]Global config:[/]  [cfg.value]{GLOBAL_CONFIG_PATH}[/]  "
+                f"[cfg.source]({'exists' if GLOBAL_CONFIG_PATH.is_file() else 'not found'})[/]"
+            )
+            self.console.print(
+                f"[cfg.key]Local config: [/]  [cfg.value]{local}[/]  "
+                f"[cfg.source]({'exists' if local.is_file() else 'not found'})[/]"
+            )
+            return
+
+        # /config set KEY VALUE：设置本地字段
+        if sub == "set" and len(tokens) >= 3:
+            key, value = tokens[1], " ".join(tokens[2:])
+            try:
+                path = set_config_value(
+                    key, value, global_=False,
+                    working_dir=self.settings.working_dir,
+                )
+                self.console.print(
+                    f"[success]✓[/]  Set [cfg.key]{key}[/] = [cfg.value]{value!r}[/]  "
+                    f"[cfg.source]→ {path}[/]"
+                )
+                # 热更新：应用到运行中的配置。
+                cfg = CodeTrailConfig.from_file(path)
+                cfg.apply_to(self.settings)
+            except ValueError as exc:
+                self.console.print(f"[error]✗  {exc}[/]")
+            return
+
+        # /config global KEY VALUE：设置全局字段
+        if sub == "global" and len(tokens) >= 3:
+            key, value = tokens[1], " ".join(tokens[2:])
+            try:
+                path = set_config_value(key, value, global_=True)
+                self.console.print(
+                    f"[success]✓[/]  Set (global) [cfg.key]{key}[/] = [cfg.value]{value!r}[/]  "
+                    f"[cfg.source]→ {path}[/]"
+                )
+            except ValueError as exc:
+                self.console.print(f"[error]✗  {exc}[/]")
+            return
+
+        # /config unset KEY：删除本地字段
+        if sub == "unset" and len(tokens) >= 2:
+            key = tokens[1]
+            try:
+                path = unset_config_value(
+                    key, global_=False,
+                    working_dir=self.settings.working_dir,
+                )
+                self.console.print(
+                    f"[success]✓[/]  Removed [cfg.key]{key}[/] from local config  "
+                    f"[cfg.source]→ {path}[/]"
+                )
+            except ValueError as exc:
+                self.console.print(f"[error]✗  {exc}[/]")
+            return
+
+        # 未知子命令
+        self.console.print(
+            "[warning]Usage:[/]  "
+            "[bold]/config[/]  "
+            "[bold]/config set KEY VALUE[/]  "
+            "[bold]/config global KEY VALUE[/]  "
+            "[bold]/config unset KEY[/]  "
+            "[bold]/config path[/]"
+        )
+        self.console.print(
+            f"[muted]Valid keys: {', '.join(sorted(_KNOWN_FIELDS))}[/]"
+        )
+
+    def _print_config_table(self) -> None:
+        """以表格显示当前生效配置及环境变量、JSON 或默认值等来源，并对凭据进行遮蔽。"""
+        from codetrail.codetrail_config import (
+            GLOBAL_CONFIG_PATH,
+            CodeTrailConfig,
+            local_config_path,
+        )
+
+        s = self.settings
+        local_path = local_config_path(s.working_dir)
+
+        # 判断各字段是否来自 JSON 配置。
+        local_cfg  = CodeTrailConfig.from_file(local_path)
+        global_cfg = CodeTrailConfig.from_file(GLOBAL_CONFIG_PATH)
+
+        def _source(field: str, local_val: Any, global_val: Any) -> str:
+            """返回给定字段的简短来源标签。"""
+            import os
+            env_map = {
+                "api_key":    "ANTHROPIC_API_KEY",
+                "auth_token": "ANTHROPIC_AUTH_TOKEN",
+                "base_url":   "ANTHROPIC_BASE_URL",
+                "model":      ("CODETRAIL_MODEL", "ANTHROPIC_MODEL"),
+                "max_tokens": "CODETRAIL_MAX_TOKENS",
+                "max_turns":  "CODETRAIL_MAX_TURNS",
+            }
+            env_keys = env_map.get(field, "")
+            if isinstance(env_keys, str):
+                env_keys = (env_keys,)
+            for ek in env_keys:
+                if os.environ.get(ek):
+                    return f"env:{ek}"
+            if local_val is not None:
+                return f"local:{local_path.name}"
+            if global_val is not None:
+                return "global:~/.codetrail"
+            return "default"
+
+        table = Table(
+            show_header=True,
+            header_style="bold cyan",
+            border_style="cyan",
+            title="Effective Configuration",
+            title_style="bold cyan",
+            padding=(0, 1),
+        )
+        table.add_column("Key",    style="cfg.key",   no_wrap=True)
+        table.add_column("Value",  style="cfg.value")
+        table.add_column("Source", style="cfg.source", no_wrap=True)
+
+        def _mask(val: str | None, field: str) -> str:
+            if not val:
+                return "[cfg.missing](not set)[/]"
+            if field in ("api_key", "auth_token") and len(val) > 8:
+                return val[:8] + "****"
+            return val
+
+        rows: list[tuple[str, Any, str, str]] = [
+            ("api_key",      s.effective_api_key, local_cfg.api_key,      "api_key"),
+            ("auth_token",   s.auth_token,         local_cfg.auth_token,   "auth_token"),
+            ("base_url",     s.base_url or "",      local_cfg.base_url,     "base_url"),
+            ("model",        s.model,               local_cfg.model,        "model"),
+            ("max_tokens",   str(s.max_tokens),     local_cfg.max_tokens,   "max_tokens"),
+            ("max_turns",    str(s.max_turns),       local_cfg.max_turns,    "max_turns"),
+            ("auto_approve", str(s.auto_approve),   local_cfg.auto_approve, "auto_approve"),
+            ("timeout",      str(s.timeout),         local_cfg.timeout,      "timeout"),
+        ]
+        for field_name, value, local_val, field_key in rows:
+            global_val = getattr(global_cfg, field_key, None)
+            src = _source(field_key, local_val, global_val)
+            display = _mask(str(value) if value is not None else None, field_key)
+            table.add_row(field_name, display, src)
+
+        table.add_section()
+        table.add_row(
+            "local config",
+            str(local_path),
+            "exists" if local_path.is_file() else "not found",
+        )
+        table.add_row(
+            "global config",
+            str(GLOBAL_CONFIG_PATH),
+            "exists" if GLOBAL_CONFIG_PATH.is_file() else "not found",
+        )
+
+        self.console.print(table)
+        self.console.print(
+            "[muted]Edit with:[/]  "
+            "[bold]/config set KEY VALUE[/]   "
+            "[bold]/config global KEY VALUE[/]"
+        )
+
+
+    def _print_usage_table(self) -> None:
+        """以表格显示累计 Token 用量。"""
+        usage = self.agent.client.usage
+        table = Table(
+            show_header=True,
+            header_style="bold cyan",
+            border_style="cyan",
+            title="Token Usage",
+            title_style="bold cyan",
+            padding=(0, 1),
+        )
+        table.add_column("Metric",  style="bold", no_wrap=True)
+        table.add_column("Count",   style="bold bright_white", justify="right")
+
+        rows: list[tuple[str, int]] = [
+            ("Input tokens",           usage.input_tokens),
+            ("Output tokens",          usage.output_tokens),
+            ("Cache read tokens",      usage.cache_read_tokens),
+            ("Cache creation tokens",  usage.cache_creation_tokens),
+            ("Total tokens",           usage.total),
+        ]
+        for label, count in rows:
+            table.add_row(label, f"{count:,}")
+
+        table.add_section()
+        table.add_row("Agent turns", str(self.agent.turn_count))
+
+        self.console.print(table)
+
+    # ------------------------------------------------------------------
+    # 流式展示回调
+    # ------------------------------------------------------------------
+
+    def _on_text(self, text: str) -> None:
+        """将模型的流式文本 text 直接写入 stdout 并刷新，实现实时显示；每块可能是单字符或多词。"""
+        self._streaming_text += text
+        sys.stdout.write(text)
+        sys.stdout.flush()
+
+    def _on_thinking(self, text: str) -> None:
+        """使用弱化样式显示模型的扩展思考片段 text，与正式回答区分。"""
+        self.console.print(f"[muted]{text}[/]", end="")
+
+    def _on_tool_start(self, tool_name: str, input_data: dict[str, Any]) -> None:
+        """显示工具开始执行的图标、名称和输入摘要，写工具使用提示色。
+
+        Task 的流式开始事件被抑制，进入此回调时已完成权限判断，input_data 为完整参数。
+        """
+        icon    = _tool_icon(tool_name)
+        style   = _tool_style(tool_name)
+        summary = _format_tool_summary(tool_name, input_data)
+
+        # 子 Agent 使用专门的两行展示。
+        if tool_name == "Task":
+            agent_type = input_data.get("agent_type", "general-purpose")
+            agent_name = input_data.get("name", agent_type)
+            self.console.print(
+                f"\n[{style}]{icon} Task[/]  "
+                f"[agent.label]{agent_name}[/] "
+                f"[agent.type]({agent_type})[/]  "
+                f"[dim]{summary}[/]"
+            )
+            self.console.print(
+                f"  [agent.turn]Starting sub-agent …[/]"
+            )
+        else:
+            self.console.print(
+                f"\n[{style}]{icon} {tool_name}[/]  [dim]{summary}[/]"
+            )
+
+    def _on_tool_end(self, tool_name: str, result: ToolResult) -> None:
+        """显示 tool_name 的执行结果：成功时显示勾号和单行预览，失败时显示错误标记及消息。result 为 ToolResult。"""
+        if result.is_error:
+            # 显示错误的完整第一行。
+            first_line = result.output.split("\n")[0][:200]
+            self.console.print(f"  [tool.err]✗  {first_line}[/]")
+        else:
+            if tool_name == "Task":
+                # 子 Agent 结果：显示带输出摘要的成功面板。
+                lines    = result.output.strip().splitlines()
+                preview  = "\n".join(lines[:5])
+                if len(lines) > 5:
+                    preview += f"\n[muted]  … ({len(lines) - 5} more lines)[/]"
+                self.console.print(Panel(
+                    f"[tool.ok]{preview}[/]",
+                    title="[agent.label]Sub-agent result[/]",
+                    border_style="agent.border",
+                    padding=(0, 1),
+                ))
+            else:
+                # 普通工具：单行成功预览。
+                preview = result.output[:150].replace("\n", " ")
+                self.console.print(
+                    f"  [tool.ok]✓[/]  [dim]{preview}[/]"
+                )
+
+    async def _on_sub_agent_progress(
+        self, turn: int, max_turns: int, name: str
+    ) -> None:
+        """显示子 Agent 的轮数进度；turn 为刚完成轮数，max_turns 为上限，name 为显示名称。"""
+        self.console.print(
+            f"    [agent.turn]↳ [{name}] turn {turn}/{max_turns}[/]"
+        )
+
+    def _on_sub_agent_tool_start(self, tool_name: str, input_data: dict[str, Any]) -> None:
+        """在子 Agent 执行工具前显示缩进状态。
+
+        由 SubAgent.run 的回调触发，以 6 个空格缩进和较淡样式区分父子活动；参数为 tool_name 和 input_data。
+        """
+        icon    = _tool_icon(tool_name)
+        style   = _tool_style(tool_name)
+        summary = _format_tool_summary(tool_name, input_data)
+        self.console.print(
+            f"      [{style}]{icon} {tool_name}[/]  [dim]{summary}[/]"
+        )
+
+    def _on_sub_agent_tool_end(self, tool_name: str, result: ToolResult) -> None:
+        """显示子 Agent 工具完成后的缩进结果；tool_name 为名称，result 为 ToolResult。"""
+        if result.is_error:
+            first_line = result.output.split("\n")[0][:150]
+            self.console.print(f"        [tool.err]✗  {first_line}[/]")
+        else:
+            preview = result.output[:100].replace("\n", " ")
+            self.console.print(f"        [tool.ok]✓  [dim]{preview}[/]")
+
+    # ------------------------------------------------------------------
+    # 差异渲染
+    # ------------------------------------------------------------------
+
+    def _print_edit_diff(self, path: str, old_str: str, new_str: str) -> None:
+        """为 Edit 权限确认渲染差异：old_str 删除行标红，new_str 新增行标绿，path 作为标题。"""
+        old_lines = old_str.splitlines(keepends=True)
+        new_lines = new_str.splitlines(keepends=True)
+
+        diff_lines = list(difflib.unified_diff(
+            old_lines,
+            new_lines,
+            fromfile=f"a/{path}",
+            tofile=f"b/{path}",
+            lineterm="",
+        ))
+
+        diff_text = Text()
+        for line in diff_lines:
+            if line.startswith("---") or line.startswith("+++"):
+                diff_text.append(line + "\n", style="dim")
+            elif line.startswith("@@"):
+                diff_text.append(line + "\n", style="cyan")
+            elif line.startswith("+"):
+                diff_text.append(line + "\n", style="bold green")
+            elif line.startswith("-"):
+                diff_text.append(line + "\n", style="bold red")
+            else:
+                diff_text.append(line + "\n", style="dim")
+
+        if not diff_lines:
+            diff_text.append("(no changes)", style="muted")
+
+        self.console.print(Panel(
+            diff_text,
+            title=f"[warning]✏️  Allow Edit?[/]  [dim]{path}[/]",
+            border_style="warning",
+            padding=(0, 1),
+        ))
+
+    def _print_write_diff(self, path: str, new_content: str) -> None:
+        """为 Write 权限确认渲染差异。
+
+        path 已存在时与原内容比较；新文件将 new_content 全部显示为新增行。
+        """
+        file_path = Path(path)
+        if not file_path.is_absolute():
+            file_path = self.settings.working_dir / file_path
+
+        try:
+            old_content = file_path.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            old_content = ""
+        except OSError:
+            old_content = ""
+
+        old_lines = old_content.splitlines(keepends=True)
+        new_lines = new_content.splitlines(keepends=True)
+
+        if old_content:
+            diff_lines = list(difflib.unified_diff(
+                old_lines,
+                new_lines,
+                fromfile=f"a/{path}",
+                tofile=f"b/{path}",
+                lineterm="",
+            ))
+        else:
+            # 新文件：所有行均作为新增显示。
+            diff_lines = [f"+{line.rstrip()}" for line in new_lines]
+
+        diff_text = Text()
+        shown = 0
+        max_diff_lines = 40  # 限制展示长度，避免界面过长。
+        for line in diff_lines:
+            if shown >= max_diff_lines:
+                diff_text.append(
+                    f"… ({len(diff_lines) - shown} more lines)\n", style="muted"
+                )
+                break
+            if line.startswith("---") or line.startswith("+++"):
+                diff_text.append(line + "\n", style="dim")
+            elif line.startswith("@@"):
+                diff_text.append(line + "\n", style="cyan")
+            elif line.startswith("+"):
+                diff_text.append(line + "\n", style="bold green")
+            elif line.startswith("-"):
+                diff_text.append(line + "\n", style="bold red")
+            else:
+                diff_text.append(line + "\n", style="dim")
+            shown += 1
+
+        if not diff_lines:
+            diff_text.append("(no changes)", style="muted")
+
+        action = "New file" if not old_content else "Overwrite"
+        self.console.print(Panel(
+            diff_text,
+            title=f"[warning]✏️  Allow Write? ({action})[/]  [dim]{path}[/]",
+            border_style="warning",
+            padding=(0, 1),
+        ))
+
+    # ------------------------------------------------------------------
+    # 配置向导
+    # ------------------------------------------------------------------
+
+    async def _run_config_wizard(self) -> None:
+        """进入 REPL 前显示配置表并询问是否修改。
+
+        第一次提示按回车或 n 即跳过。修改项保存到全局 ~/.codetrail/codetrail.json，跨项目生效；项目专属设置仍可通过 /config set KEY VALUE 修改。
+        """
+        self._print_config_table()
+
+        loop = asyncio.get_running_loop()
+        try:
+            answer = await loop.run_in_executor(
+                None,
+                lambda: self.session.prompt(
+                    "\n  Configure settings before starting? [y/N] > "
+                ),
+            )
+        except (EOFError, KeyboardInterrupt):
+            return
+
+        if answer.strip().lower() not in ("y", "yes"):
+            return
+
+        self.console.print(
+            "\n[info]Configure settings — press Enter to keep the current value.[/]"
+        )
+
+        from codetrail.codetrail_config import (
+            GLOBAL_CONFIG_PATH,
+            CodeTrailConfig,
+        )
+
+        # 加载当前全局配置，不存在时从空配置开始。
+        cfg = CodeTrailConfig.from_file(GLOBAL_CONFIG_PATH)
+
+        fields: list[tuple[str, str, Any]] = [
+            ("api_key",      "API key (ANTHROPIC_API_KEY)",         cfg.api_key),
+            ("auth_token",   "Auth token (ANTHROPIC_AUTH_TOKEN)",   cfg.auth_token),
+            ("base_url",     "Base URL (e.g. Qwen / Moonshot proxy)", cfg.base_url),
+            ("model",        "Model name",                           cfg.model),
+            ("max_tokens",   "Max tokens per response",             cfg.max_tokens),
+            ("max_turns",    "Max agentic turns",                    cfg.max_turns),
+            ("auto_approve", "Auto-approve all tools? (true/false)", cfg.auto_approve),
+        ]
+
+        changed = False
+        for key, label, current in fields:
+            current_str = str(current) if current is not None else ""
+            prompt_str = (
+                f"  [cfg.key]{label}[/]"
+                f"  [[cfg.value]{current_str or '(not set)'}[/]] > "
+            )
+            try:
+                raw = await loop.run_in_executor(
+                    None,
+                    lambda p=prompt_str: self.session.prompt(p),
+                )
+            except (EOFError, KeyboardInterrupt):
+                break
+
+            raw = raw.strip()
+            if not raw:
+                continue  # 保留当前值
+
+            # 转换类型并应用。
+            try:
+                if key in ("max_tokens", "max_turns"):
+                    setattr(cfg, key, int(raw))
+                elif key == "auto_approve":
+                    setattr(cfg, key, raw.lower() in ("true", "1", "yes", "y"))
+                else:
+                    setattr(cfg, key, raw)
+                changed = True
+                self.console.print(
+                    f"  [success]✓[/]  [cfg.key]{key}[/] = [cfg.value]{raw!r}[/]"
+                )
+            except ValueError:
+                self.console.print(
+                    f"  [error]✗  Invalid value for {key}: {raw!r}[/]"
+                )
+
+        if changed:
+            saved = cfg.save(GLOBAL_CONFIG_PATH)
+            self.console.print(
+                f"\n[success]✓  Config saved to {saved}[/]"
+            )
+            # 热更新：将修改后的全局配置应用到运行设置。
+            cfg.apply_to(self.settings)
+            # 使用更新后的凭据重新构造 API 客户端。
+            self.agent.client = self.agent.client.__class__(self.settings)
+        else:
+            self.console.print("\n[muted]  No changes made.[/]")
+
+        self.console.print(Rule(style="muted"))
+
+    # ------------------------------------------------------------------
+    # 权限与交互
+    # ------------------------------------------------------------------
+
+    async def _ask_permission(
+        self, tool_name: str, summary: str, input_data: dict[str, Any]
+    ) -> bool:
+        """向用户请求写工具或 Task 的执行许可。
+
+        Edit 显示 old_str/new_str 差异；Write 显示覆盖差异或新增内容；Task 展示类型、名称及最多 300 字符的任务预览；其他工具显示摘要。
+        y、yes 或回车批准一次；n/no 拒绝；a/always 开启整个会话自动批准。EOF 或中断按拒绝处理。参数包含 tool_name、summary 和完整 input_data；返回批准布尔值。
+        """
+        if tool_name == "Task":
+            # 为创建子 Agent 显示专门的权限面板。
+            agent_type  = input_data.get("agent_type", "general-purpose")
+            agent_name  = input_data.get("name", agent_type)
+            prompt_text = input_data.get("prompt", input_data.get("description", ""))
+            description = input_data.get("description", "")
+
+            content_parts: list[str] = []
+            if description:
+                content_parts.append(f"[bold]{description}[/]")
+            if prompt_text:
+                preview = prompt_text[:300]
+                if len(prompt_text) > 300:
+                    preview += " …"
+                content_parts.append(f"[dim]{preview}[/]")
+
+            self.console.print(Panel(
+                "\n".join(content_parts) if content_parts else "(no description)",
+                title=(
+                    f"[warning]🤖 Allow Task?[/]  "
+                    f"[agent.label]{agent_name}[/] "
+                    f"[agent.type]({agent_type})[/]"
+                ),
+                border_style="warning",
+                padding=(0, 1),
+            ))
+
+        elif tool_name == "Edit":
+            self._print_edit_diff(
+                path=input_data.get("path", ""),
+                old_str=input_data.get("old_str", ""),
+                new_str=input_data.get("new_str", ""),
+            )
+
+        elif tool_name == "Write":
+            self._print_write_diff(
+                path=input_data.get("path", ""),
+                new_content=input_data.get("content", ""),
+            )
+
+        else:
+            self.console.print(
+                f"\n[warning]🔒 Allow [bold]{tool_name}[/]?[/]  "
+                f"[dim]{summary}[/]"
+            )
+
+        loop = asyncio.get_running_loop()
+        try:
+            answer = await loop.run_in_executor(
+                None,
+                lambda: self.session.prompt(
+                    HTML(
+                        "  <ansigreen><b>(y) Allow</b></ansigreen>"
+                        " / <ansired><b>(n) Deny</b></ansired>"
+                        " / <ansibrightgreen>(a) Always</ansibrightgreen>"
+                        " &gt; "
+                    )
+                ),
+            )
+        except (EOFError, KeyboardInterrupt):
+            self.console.print("  [perm.deny]✗  Deny[/]")
+            return False
+
+        answer = answer.strip().lower()
+        if answer in ("a", "always"):
+            self.settings.auto_approve = True
+            self.console.print(
+                "  [perm.always]✓  Always — auto-approve enabled for this session.[/]"
+            )
+            return True
+        if answer in ("y", "yes", ""):
+            self.console.print("  [perm.allow]✓  Allow[/]")
+            return True
+        self.console.print("  [perm.deny]✗  Deny[/]")
+        return False
+
+    async def _ask_user_callback(self, question: str) -> str:
+        """处理 AskUser：展示 question 并返回用户回答；EOF 或中断时返回空字符串。"""
+        self.console.print(f"\n[info]❓  {question}[/]")
+        loop = asyncio.get_running_loop()
+        try:
+            answer = await loop.run_in_executor(
+                None,
+                lambda: self.session.prompt("  ❯ "),
+            )
+            return answer.strip()
+        except (EOFError, KeyboardInterrupt):
+            return ""
+
+    def _on_turn_complete(self, input_tokens: int, output_tokens: int) -> None:
+        """每次任务结束后显示带累计 Token 信息的分隔线。
+
+        从共享客户端读取会话统计，因此包含子 Agent 的用量；有缓存计数时一并显示。input_tokens/output_tokens 是主循环传入的累计值，展示时重新读取客户端以保持一致。
+        """
+        usage = self.agent.client.usage
+        turns = self.agent.turn_count
+
+        parts = [
+            f"in {usage.input_tokens:,}",
+            f"out {usage.output_tokens:,}",
+        ]
+        if usage.cache_read_tokens:
+            parts.append(f"↑cache {usage.cache_read_tokens:,}")
+        parts.append(f"turn {turns}")
+
+        # 流式输出可能没有末尾换行，先结束当前行再显示统计分隔线。
+        self.console.print()
+        self.console.print(
+            Rule(f" {' │ '.join(parts)} ", style="muted", align="right")
+        )
+
+    # ------------------------------------------------------------------
+    # 展示辅助函数
+    # ------------------------------------------------------------------
+
+    def _render_markdown(self, text: str) -> None:
+        """使用 Rich 将 text 渲染为 Markdown；解析失败时回退为普通文本。"""
+        try:
+            self.console.print(Markdown(text))
+        except Exception:
+            self.console.print(text)
+
+    def _print_welcome(self) -> None:
+        """显示欢迎面板，包括项目名称、版本、服务商、模型、工作目录、配置文件来源和可用斜杠命令。"""
+        from codetrail.codetrail_config import (
+            GLOBAL_CONFIG_PATH,
+            local_config_path,
+        )
+
+        # ---- 项目名称与版本 ----
+        logo_text = Text("Code", style="bold bright_cyan")
+        logo_text.append("Trail", style="bold bright_green")
+        logo_text.append(f"  v{__version__}\n", style="dim")
+        logo_text.append("Terminal agent for coding and local automation", style="muted")
+
+        # ---- 会话信息区 ----
+        provider = self.settings.provider_label
+        model    = self.settings.model
+
+        # 配置文件状态
+        local_path = local_config_path(self.settings.working_dir)
+        cfg_parts: list[str] = []
+        if local_path.is_file():
+            cfg_parts.append(f"[cfg.source]local: {local_path.name}[/]")
+        if GLOBAL_CONFIG_PATH.is_file():
+            cfg_parts.append(f"[cfg.source]global: ~/.codetrail/[/]")
+        cfg_status = "  ".join(cfg_parts) if cfg_parts else "[cfg.missing]no config file[/]"
+
+        info_lines = [
+            f"[muted]Provider:[/]  [info]{provider}[/]"
+            f"   [muted]│[/]   "
+            f"[muted]Model:[/]  [info]{model}[/]",
+            "",
+            f"[muted]Working dir:[/]  [dim]{self.settings.working_dir}[/]",
+            f"[muted]Config:[/]       {cfg_status}",
+            "",
+            "[muted]Commands:[/]  "
+            "[bold]/help[/]  [bold]/clear[/]  [bold]/compact[/]  "
+            "[bold]/usage[/]  [bold]/config[/]  [bold]/exit[/]",
+        ]
+        body = Text.from_markup("\n".join(info_lines))
+
+        # ---- 组装完整面板 ----
+        content = logo_text
+        content.append("\n")
+        content.append_text(body)
+
+        self.console.print(Panel(
+            content,
+            border_style="bright_blue",
+            padding=(0, 2),
+            expand=False,
+        ))
+
+    def _check_api_key(self) -> None:
+        """检查有效凭据，为空时显示醒目的缺少 API 密钥提示。
+
+        注意 REPL 构造阶段创建的 APIClient 也会校验凭据，可能在到达此提示前就抛出异常。
+        """
+        if not self.settings.effective_api_key:
+            self.console.print(Panel(
+                "[error]No API key found![/]\n\n"
+                "Set your key using any of these methods:\n\n"
+                "  1. [bold]REPL command:[/]  [bold cyan]/config set api_key sk-ant-…[/]\n"
+                "  2. [bold]CLI flag:    [/]  "
+                "[bold cyan]codetrail --config-set api_key sk-ant-…[/]\n"
+                "  3. [bold]Environment:[/]   [bold cyan]export ANTHROPIC_API_KEY=sk-ant-…[/]\n"
+                "  4. [bold].env file:  [/]   "
+                "add [bold cyan]ANTHROPIC_API_KEY=sk-ant-…[/] to [dim]./.env[/]\n\n"
+                "For providers like DashScope or Moonshot, also set [bold]base_url[/] and "
+                "use [bold]auth_token[/] instead of [bold]api_key[/].\n"
+                "Run [bold cyan]/config[/] to see the current configuration.",
+                title="[error]⚠  Configuration Error[/]",
+                border_style="red",
+                padding=(0, 1),
+            ))
+
+
+# ============================================================================
+# 非交互单次输入入口
+# ============================================================================
+
+async def run_single_prompt(settings: Settings, prompt: str) -> str:
+    """非交互模式下执行一次 prompt，返回最终回答。
+
+    作为 -p/--prompt 的后端，接收 settings，自动批准全部工具，将文本实时写到 stdout，并显示简短工具状态。
+    """
+    console = Console(theme=THEME)
+    registry = create_tool_registry()
+
+    # 单次输入或 CI 模式下全部工具自动批准。
+    settings.auto_approve = True
+
+    def on_text(text: str) -> None:
+        """将流式文本片段直接写入 stdout。"""
+        sys.stdout.write(text)
+        sys.stdout.flush()
+
+    def on_tool_start(name: str, data: dict[str, Any]) -> None:
+        """打印单行工具开始状态。"""
+        icon    = _tool_icon(name)
+        style   = _tool_style(name)
+        summary = _format_tool_summary(name, data)
+        console.print(f"[{style}]{icon} {name}[/]  [dim]{summary}[/]")
+
+    def on_tool_end(name: str, result: ToolResult) -> None:
+        """打印单行工具完成状态。"""
+        if result.is_error:
+            console.print(f"  [tool.err]✗  {result.output[:120]}[/]")
+        else:
+            preview = result.output[:80].replace("\n", " ")
+            console.print(f"  [tool.ok]✓[/]  [dim]{preview}[/]")
+
+    async def on_sub_agent_progress(
+        turn: int, max_turns: int, name: str
+    ) -> None:
+        """打印子 Agent 的轮数进度。"""
+        console.print(f"  [agent.turn]↳ [{name}] turn {turn}/{max_turns}[/]")
+
+    callbacks = AgentCallbacks(
+        on_text=on_text,
+        on_tool_start=on_tool_start,
+        on_tool_end=on_tool_end,
+        on_sub_agent_progress=on_sub_agent_progress,
+    )
+
+    agent = Agent(settings, registry, callbacks)
+    result = await agent.run(prompt)
+    print()  # 流式输出后的末尾换行
+    return result
