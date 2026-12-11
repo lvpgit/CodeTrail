@@ -6,14 +6,14 @@ from typing import Any
 def compact_messages(
     messages: list[dict[str, Any]], keep_recent: int = 6
 ) -> list[dict[str, Any]]:
-    """返回最近完整交互组成的后缀，不修改输入列表或消息内容。
+    """从历史中选出要保留的近期消息，并返回新的列表。
 
-    keep_recent 是消息条数的软目标：尽量保留目标内的最近完整交互；
-    若最新交互本身超出目标，仍完整保留。没有 tool_result 的 user 消息
-    才是新交互的起点，工具结果中的附加文本不会形成新边界。
+    一次交互从用户输入开始，到下一次用户输入之前结束，包含中间的工具调用和结果。
+    keep_recent 是消息条数目标：先完整保留最新交互，再向前加入放得下的完整交互。
+    因此返回条数可能少于目标；最新交互本身过长时，也可能超过目标。
 
-    裁剪前检查所有工具交换；错配、重复 ID 或未返回结果均抛出 ValueError。
-    这是配对检查，不是完整的 API 消息格式校验，也不修复中断的工具执行。
+    先检查全部历史中的工具配对，错误时抛出 ValueError；不会丢掉坏消息来绕过检查。
+    不修改原列表或消息内容，也不生成摘要；返回列表中的消息对象仍与原列表共享。
     """
     if isinstance(keep_recent, bool) or not isinstance(keep_recent, int) or keep_recent <= 0:
         raise ValueError("keep_recent must be a positive integer")
@@ -31,7 +31,13 @@ def compact_messages(
 
 
 def validate_history(messages: list[dict[str, Any]]) -> list[int]:
-    """检查工具交换并返回用户输入边界；不裁剪、不修改历史，可用于快照校验。"""
+    """检查工具调用是否都有紧接着的对应结果，并返回每次用户输入在列表中的位置。
+
+    例如返回 [0, 4]，表示第 0、4 条消息分别开始一次新交互。
+    tool_result 虽然也放在 user 消息中，但不算用户发起的新交互。
+    调用与结果错配、ID 为空或同条消息内重复、结尾仍缺结果时抛出 ValueError。
+    不修改历史；这里只检查工具配对，完整的快照格式由 SessionState 另外检查。
+    """
     starts: list[int] = []
     pending: set[str] = set()
     for index, message in enumerate(messages):
@@ -50,7 +56,7 @@ def validate_history(messages: list[dict[str, Any]]) -> list[int]:
         use_ids = _tool_ids(uses, "id", index)
         result_ids = _tool_ids(results, "tool_use_id", index)
         if pending:
-            # 工具调用id没有匹配到工具结果
+            # 上一条消息请求了工具，这一条必须返回全部对应 ID 的结果。
             if role != "user" or result_ids != pending:
                 raise ValueError(
                     f"Message {index}: tool results must immediately follow "

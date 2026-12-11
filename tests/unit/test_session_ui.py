@@ -110,17 +110,23 @@ def test_clear_is_persisted_and_resets_usage(make_repl, settings):
     assert repl.session_store.load(session_id, settings.working_dir).state == SessionState()
 
 
-def test_compact_is_persisted_without_resurrecting_removed_messages(make_repl, settings):
+async def test_compact_is_persisted_without_resurrecting_removed_messages(make_repl, settings):
     repl = make_repl()
-    state = state_for()
-    state.messages *= 5
+    state = state_for("old task " * 200)
+    state.messages *= 8
     repl.agent.restore_state(state)
     assert repl._save_session()
-    repl._handle_command("/compact")
-    assert len(repl.agent.messages) == 6
+    repl.agent.client = MockAPIClient([make_text_response("Earlier tasks completed.")])
+    await repl._dispatch_command("/compact")
+    assert len(repl.agent.messages) == 12
     restarted = make_repl()
     restarted._initialize_session()
-    assert restarted.agent.messages == state.messages[-6:]
+    assert restarted.agent.messages == state.messages[-12:]
+    assert restarted.agent.context_summary == "Earlier tasks completed."
+    assert "Earlier context summary" in restarted.console.file.getvalue()
+    restarted.agent.client = MockAPIClient([make_text_response("continued")])
+    await restarted.agent.run("continue")
+    assert "Earlier tasks completed." in restarted.agent.client.last_system
 
 
 @pytest.mark.parametrize("command", ["/new", "/resume target", "/clear"])
@@ -238,6 +244,7 @@ async def test_restored_history_reaches_real_sdk_http_payload(make_repl, setting
     httpx = getattr(_base_client, "httpx2", None) or _base_client.httpx
     repl = make_repl()
     state = state_for("Please inspect greeting.txt")
+    state.context_summary = "Previous task: keep public function names unchanged."
     state.messages[1]["content"][0]["text"] = "The file contains a greeting."
     repl.session_store.save("saved", state, settings.working_dir, settings.model)
     captured = []
@@ -271,12 +278,55 @@ async def test_restored_history_reaches_real_sdk_http_payload(make_repl, setting
         repl.agent.client._client = sdk
         repl._get_input = AsyncMock(side_effect=["What did I ask before?", None])
         await repl.run()
+        # 同一客户端执行摘要；验证真实 SDK 序列化中没有工具，且输出限制可单独指定。
+        repl.agent.messages = state_for("older context " * 200).messages * 8
+        assert await repl.agent.summarize_history()
 
-    assert len(captured) == 1
+    assert len(captured) == 2
     assert captured[0]["messages"] == [
         *state.messages, {"role": "user", "content": "What did I ask before?"},
     ]
     assert "## Conversation history" in captured[0]["system"]
+    assert state.context_summary in captured[0]["system"]
+    assert "tools" not in captured[1]
+    assert captured[1]["max_tokens"] == settings.summary_max_tokens
+    assert captured[0]["max_tokens"] == settings.max_tokens
+    assert captured[1]["model"] == captured[0]["model"]
+    assert repl.agent.turn_count == state.turn_count + 1
+    assert repl.agent.client.usage.input_tokens == state.usage["input_tokens"] + 20
+    assert repl.agent.client.usage.cache_read_tokens == state.usage["cache_read_tokens"]
+    assert "Error:" not in repl.console.file.getvalue()
+
+
+async def test_failed_manual_summary_preserves_database_and_context(make_repl, settings):
+    repl = make_repl()
+    state = state_for("old task " * 200)
+    state.messages *= 8
+    state.context_summary = "previous notes"
+    repl.agent.restore_state(state)
+    assert repl._save_session()
+    repl.agent.client = MockAPIClient([make_text_response("")])
+    await repl._dispatch_command("/compact")
+    assert repl.agent.messages == state.messages
+    assert repl.agent.context_summary == state.context_summary
+    assert repl.session_store.load(repl.session_id, settings.working_dir).state == state
+    assert "Context unchanged" in repl.console.file.getvalue()
+
+
+def test_summary_config_can_be_changed_live(make_repl, monkeypatch, tmp_path):
+    monkeypatch.setattr("codetrail.codetrail_config.GLOBAL_CONFIG_PATH", tmp_path / "global.json")
+    repl = make_repl()
+    repl._handle_command("/config set auto_compact false")
+    repl._handle_command("/config set context_budget 16000")
+    repl._handle_command("/config set summary_max_tokens 512")
+    repl._handle_command("/config set compact_keep_recent 18")
+    assert repl.settings.auto_compact is False
+    assert repl.settings.context_budget == 16000
+    assert repl.settings.summary_max_tokens == 512
+    assert repl.settings.compact_keep_recent == 18
+    repl._handle_command("/config")
+    assert "context_budget" in repl.console.file.getvalue()
+    assert "compact_keep_recent" in repl.console.file.getvalue()
 
 
 def test_history_preview_is_bounded_and_full_view_is_read_only(make_repl):

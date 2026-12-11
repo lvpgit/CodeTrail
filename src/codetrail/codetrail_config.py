@@ -39,6 +39,10 @@ _KNOWN_FIELDS: frozenset[str] = frozenset({
     "max_turns",
     "auto_approve",
     "timeout",
+    "auto_compact",
+    "context_budget",
+    "summary_max_tokens",
+    "compact_keep_recent",
 })
 
 
@@ -62,6 +66,10 @@ class CodeTrailConfig:
     max_turns:    int | None  = None
     auto_approve: bool | None = None
     timeout:      int | None  = None
+    auto_compact: bool | None = None
+    context_budget: int | None = None
+    summary_max_tokens: int | None = None
+    compact_keep_recent: int | None = None
 
     # 内部字段：记录配置的保存或读取来源。
     _source_path: Path | None = field(default=None, repr=False, compare=False)
@@ -103,6 +111,10 @@ class CodeTrailConfig:
             max_turns    = data.get("max_turns"),
             auto_approve = data.get("auto_approve"),
             timeout      = data.get("timeout"),
+            auto_compact = data.get("auto_compact"),
+            context_budget = data.get("context_budget"),
+            summary_max_tokens = data.get("summary_max_tokens"),
+            compact_keep_recent = data.get("compact_keep_recent"),
             _source_path = source,
         )
 
@@ -154,6 +166,11 @@ class CodeTrailConfig:
                            else global_cfg.timeout,
             _source_path = working_dir / CONFIG_FILENAME,
         )
+        for key in (
+            "auto_compact", "context_budget", "summary_max_tokens", "compact_keep_recent",
+        ):
+            local_value = getattr(local_cfg, key)
+            setattr(merged, key, local_value if local_value is not None else getattr(global_cfg, key))
         return merged
 
     def save(self, path: Path | None = None) -> Path:
@@ -202,6 +219,16 @@ class CodeTrailConfig:
             settings.auto_approve = self.auto_approve
         if self.timeout is not None:
             settings.timeout = self.timeout
+        for key in (
+            "auto_compact", "context_budget", "summary_max_tokens", "compact_keep_recent",
+        ):
+            value = getattr(self, key)
+            if value is not None:
+                if key == "auto_compact" and not isinstance(value, bool):
+                    raise ValueError("auto_compact must be true or false")
+                if key != "auto_compact" and (type(value) is not int or value <= 0):
+                    raise ValueError(f"{key} must be a positive integer")
+                setattr(settings, key, value)
         return settings
 
     # ------------------------------------------------------------------
@@ -250,7 +277,18 @@ def set_config_value(key: str, value: Any, global_: bool = False,
         cfg._source_path = path
 
     # 类型转换
-    if key in ("max_tokens", "max_turns", "timeout"):
+    if key in ("context_budget", "summary_max_tokens", "compact_keep_recent"):
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            raise ValueError(f"{key} must be a positive integer")
+        value = int(value)
+        if value <= 0:
+            raise ValueError(f"{key} must be a positive integer")
+    elif key == "auto_compact":
+        if isinstance(value, str) and value.lower() in ("true", "1", "yes", "false", "0", "no"):
+            value = value.lower() in ("true", "1", "yes")
+        if not isinstance(value, bool):
+            raise ValueError("auto_compact must be true or false")
+    elif key in ("max_tokens", "max_turns", "timeout"):
         value = int(value)
     elif key == "auto_approve":
         if isinstance(value, str):

@@ -1,0 +1,63 @@
+"""摘要配置的默认值、优先级和非法值校验。"""
+
+import pytest
+
+from codetrail.codetrail_config import CodeTrailConfig, set_config_value
+from codetrail.config import Settings
+
+
+def test_retention_default_and_env(monkeypatch):
+    monkeypatch.delenv("CODETRAIL_COMPACT_KEEP_RECENT", raising=False)
+    assert Settings().compact_keep_recent == 12
+    assert Settings.from_env().compact_keep_recent == 12
+    monkeypatch.setenv("CODETRAIL_COMPACT_KEEP_RECENT", "20")
+    assert Settings.from_env().compact_keep_recent == 20
+
+
+def test_env_and_json_precedence(monkeypatch, tmp_path):
+    monkeypatch.setenv("CODETRAIL_AUTO_COMPACT", "false")
+    monkeypatch.setenv("CODETRAIL_CONTEXT_BUDGET", "20000")
+    monkeypatch.setenv("CODETRAIL_SUMMARY_MAX_TOKENS", "1000")
+    monkeypatch.setenv("CODETRAIL_COMPACT_KEEP_RECENT", "10")
+    settings = Settings.from_env()
+    assert (settings.auto_compact, settings.context_budget, settings.summary_max_tokens) == (
+        False, 20000, 1000,
+    )
+    global_path = tmp_path / "global.json"
+    monkeypatch.setattr("codetrail.codetrail_config.GLOBAL_CONFIG_PATH", global_path)
+    CodeTrailConfig(
+        auto_compact=True, context_budget=40000, compact_keep_recent=14,
+    ).save(global_path)
+    assert CodeTrailConfig.load(tmp_path).apply_to(Settings.from_env()).compact_keep_recent == 14
+    set_config_value("context_budget", "30000", working_dir=tmp_path)
+    set_config_value("auto_compact", "false", working_dir=tmp_path)
+    set_config_value("compact_keep_recent", "18", working_dir=tmp_path)
+    cfg = CodeTrailConfig.load(tmp_path)
+    cfg.apply_to(settings)
+    assert settings.compact_keep_recent == 18
+    assert (settings.auto_compact, settings.context_budget, settings.summary_max_tokens) == (
+        False, 30000, 1000,
+    )
+
+
+@pytest.mark.parametrize("key,value", [
+    ("auto_compact", "maybe"), ("context_budget", "0"), ("summary_max_tokens", "-1"),
+    ("compact_keep_recent", "0"), ("compact_keep_recent", "1.5"),
+])
+def test_invalid_env_fails(monkeypatch, key, value):
+    monkeypatch.setenv("CODETRAIL_" + key.upper(), value)
+    with pytest.raises(ValueError):
+        Settings.from_env()
+
+
+@pytest.mark.parametrize("key,value", [
+    ("auto_compact", "maybe"), ("auto_compact", 1), ("context_budget", 0),
+    ("context_budget", True), ("summary_max_tokens", -1), ("summary_max_tokens", 1.5),
+    ("compact_keep_recent", 0), ("compact_keep_recent", True), ("compact_keep_recent", 1.5),
+])
+def test_invalid_json_and_command_values_fail_without_writing(tmp_path, key, value):
+    with pytest.raises(ValueError):
+        CodeTrailConfig.from_dict({key: value}).apply_to(Settings())
+    with pytest.raises(ValueError):
+        set_config_value(key, value, working_dir=tmp_path)
+    assert not (tmp_path / "codetrail.json").exists()

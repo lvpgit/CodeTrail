@@ -10,11 +10,14 @@ from pathlib import Path
 
 from codetrail.session_state import SessionState
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def workspace_key(path: Path) -> str:
-    """统一绝对路径、符号链接和 Windows 大小写，作为会话目录标识。"""
+    """把目录路径转成可比较的字符串，用来判断会话是否属于当前项目。
+
+    解析绝对路径和符号链接，Windows 下再统一大小写，避免同一目录被当成不同项目。
+    """
     return os.path.normcase(str(path.resolve()))
 
 
@@ -24,6 +27,7 @@ class SessionStoreError(Exception):
 
 @dataclass(frozen=True)
 class SessionRecord:
+    """数据库中的一条会话记录，包含状态数据、所属目录、保存时间和写入版本。"""
     id: str
     title: str
     working_dir: str
@@ -36,10 +40,16 @@ class SessionRecord:
 
 class SessionStore:
     def __init__(self, path: Path):
+        """记住数据库文件位置；此时不打开或创建文件。"""
         self.path = path
 
     @contextmanager
     def _connect(self):
+        """打开数据库并准备 sessions 表，供 with 语句内的查询或写入使用。
+
+        目录和表不存在时创建，离开 with 时关闭连接。
+        文件或 SQLite 错误统一转成 SessionStoreError；写入事务由 save() 控制。
+        """
         connection = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -62,6 +72,10 @@ class SessionStore:
                 connection.close()
 
     def list_sessions(self, working_dir: Path) -> list[dict]:
+        """列出指定工作目录的会话，最近保存的排在前面。
+
+        返回 ID、标题、模型名和更新时间，不读取完整消息；没有会话时返回空列表。
+        """
         with self._connect() as db:
             rows = db.execute(
                 "SELECT id, title, model, updated_at FROM sessions WHERE working_dir = ? "
@@ -70,17 +84,26 @@ class SessionStore:
         return [dict(row) for row in rows]
 
     def latest(self, working_dir: Path) -> SessionRecord | None:
+        """读取指定目录最近保存的一条会话；没有记录时返回 None。
+
+        最新记录损坏时向调用方报错，不自动改用更早记录。
+        """
         rows = self.list_sessions(working_dir)
         return self.load(rows[0]["id"], working_dir) if rows else None
 
     def load(self, session_id: str, working_dir: Path) -> SessionRecord:
+        """从数据库读取指定 ID 的会话，检查后返回 SessionRecord。
+
+        检查会话是否存在、是否属于 working_dir、格式版本和状态数据是否有效。
+        不符合要求时抛出 SessionStoreError；本方法不改变 Agent 内存中的会话。
+        """
         with self._connect() as db:
             row = db.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if row is None:
             raise SessionStoreError("Session not found; use /sessions to see available IDs")
         if row["working_dir"] != workspace_key(working_dir):
             raise SessionStoreError("Session belongs to a different working directory")
-        if row["schema_version"] != SCHEMA_VERSION:
+        if row["schema_version"] not in (1, SCHEMA_VERSION):
             raise SessionStoreError("Unsupported session format version")
         try:
             state = SessionState.from_dict(json.loads(row["state_json"]))
@@ -97,6 +120,13 @@ class SessionStore:
         self, session_id: str, state: SessionState, working_dir: Path,
         model: str, expected_revision: int = 0,
     ) -> SessionRecord:
+        """将 state 保存为该会话的最新快照，并返回保存后的记录。
+
+        新会话使用 expected_revision=0；更新时传入上次读到或保存成功的 revision。
+        如果数据库版本已被其他终端更新，拒绝覆盖并抛出 SessionStoreError。
+        数据先校验再写入，写入失败时事务回滚；成功后 revision 加一。
+        同一个 session_id 只保留最新状态，不追加历史备份，也不修改传入的 state。
+        """
         try:
             state = SessionState.from_dict(state.to_dict())
             payload = json.dumps(state.to_dict(), ensure_ascii=False, allow_nan=False)
@@ -115,7 +145,9 @@ class SessionStore:
             revision = old["revision"] if old else 0
             if revision != expected_revision:
                 raise SessionStoreError("Session changed in another process; refusing to overwrite")
-            if old and (old["working_dir"] != directory or old["schema_version"] != SCHEMA_VERSION):
+            if old and (
+                old["working_dir"] != directory or old["schema_version"] not in (1, SCHEMA_VERSION)
+            ):
                 raise SessionStoreError("Session directory or format version mismatch")
             now = datetime.now(UTC).isoformat(timespec="microseconds")
             created = old["created_at"] if old else now

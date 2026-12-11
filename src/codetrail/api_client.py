@@ -39,8 +39,9 @@ class TokenUsage:
         """将 usage 字典中的 input_tokens、output_tokens、cache_read_input_tokens 等计数累加到会话统计。"""
         self.input_tokens += usage.get("input_tokens", 0)
         self.output_tokens += usage.get("output_tokens", 0)
-        self.cache_read_tokens += usage.get("cache_read_input_tokens", 0)
-        self.cache_creation_tokens += usage.get("cache_creation_input_tokens", 0)
+        # SDK 的可选缓存字段可能显式为 None，此时没有可累加的缓存用量。
+        self.cache_read_tokens += usage.get("cache_read_input_tokens") or 0
+        self.cache_creation_tokens += usage.get("cache_creation_input_tokens") or 0
 
     def summary(self) -> str:
         """生成单行用量摘要，例如 in=1,234 | out=567 | cache_read=890。"""
@@ -150,14 +151,19 @@ class APIClient:
         messages: list[dict[str, Any]],
         system: str | list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
+        max_tokens: int | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
-        """发送流式 Messages 请求，随模型输出产生 StreamEvent。
+        """向模型发送一次请求，并逐步返回文本、思考和工具开始等流事件。
 
-        参数 messages 为 Anthropic 格式消息历史，system 为系统提示词字符串或内容块列表，tools 为可选工具 schema 列表。正常完成时最后产生 done 事件，其 data 为完整 AssistantResponse。其他事件包括 text、thinking 和 tool_use_start。
+        messages 是要发送的历史，system 是本次系统提示词，tools 是可选的工具定义。
+        max_tokens 只覆盖本次请求的输出上限，省略时使用 Settings.max_tokens。
+        调用方通过 async for 接收事件；流正常读完后，最后一条 done 事件携带完整响应，
+        包括正文、工具调用、停止原因和本次用量。累计用量也会在这里更新。
+        本方法不执行工具、不追加 Agent 历史；请求或读流异常会向调用方抛出。
         """
         request: dict[str, Any] = {
             "model": self.settings.model,
-            "max_tokens": self.settings.max_tokens,
+            "max_tokens": self.settings.max_tokens if max_tokens is None else max_tokens,
             "messages": messages,
             "system": system,
         }
@@ -225,7 +231,11 @@ class APIClient:
         return blocks
 
     def _extract_usage(self, message: Any) -> dict[str, Any]:
-        """从 SDK 最终消息提取本次 Token 用量，并累加到 self.usage；返回本次调用的用量字典。"""
+        """读取模型响应中的本次用量，累加到客户端统计后返回这次的用量字典。
+
+        返回值是单次用量，self.usage 是累计用量；不要把返回值再累加一次。
+        响应没有 usage 时返回空字典，不改变统计。
+        """
         usage_dict: dict[str, Any] = {}
         if hasattr(message, "usage") and message.usage:
             u = message.usage
@@ -251,9 +261,11 @@ class APIClient:
         request: dict[str, Any],
         max_retries: int = 3,
     ) -> Any:
-        """为可恢复错误提供指数退避重试包装。
+        """创建 SDK 的流上下文对象，创建调用报错时按错误类型决定是否重试。
 
-        捕获限流 429、服务端 5xx 和连接异常；其他 4xx 立即向外抛出。实际流消费在调用方进行。
+        429、5xx 和连接错误会等待后重试，最多重试 max_retries 次；其他状态错误直接抛出。
+        注意：这里只调用 messages.stream()，实际打开连接和读取流在调用方的 async with 中。
+        那些阶段发生的异常不在本函数的 try 内，不能认为这里覆盖了整个请求的重试。
         """
         last_error: Exception | None = None
         for attempt in range(max_retries + 1):
@@ -298,9 +310,10 @@ class APIClient:
         system: str,
         tools: list[dict[str, Any]] | None = None,
     ) -> AssistantResponse:
-        """等待完整响应的便捷接口。
+        """发送一次请求，等流结束后直接返回完整的 AssistantResponse。
 
-        内部仍消费 stream_message；messages 为历史，system 为提示词，tools 为可选工具 schema，最终返回完整 AssistantResponse。
+        输入与 stream_message() 相同，但调用方不用逐个处理流事件，只需 await 返回结果。
+        没有收到 done 响应时触发断言；请求过程中的异常继续向外抛出。
         """
         resp: AssistantResponse | None = None
         async for event in self.stream_message(messages, system, tools):

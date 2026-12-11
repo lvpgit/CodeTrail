@@ -90,9 +90,12 @@ class BaseTool(ABC):
     async def execute(
         self, input_data: dict[str, Any], working_dir: Path
     ) -> ToolResult:
-        """工具公共执行入口，将 input_data 和 working_dir 交给 run。
+        """执行工具，并将普通异常转成模型能读到的错误结果。
 
-        本层不执行完整 schema 校验；捕获普通异常、记录日志，并转换成错误 ToolResult，以便 Agent 回传给模型。
+        input_data 是模型提供的参数，working_dir 是执行所用的工作目录。
+        具体操作由子类 run() 完成；成功时直接返回 ToolResult，普通异常时记录日志，
+        返回 is_error=True 的 ToolResult。任务取消不作为普通错误吞掉。
+        这里不询问权限，也不做完整 JSON Schema 校验；权限判断在 Agent 中进行。
         """
         try:
             return await self.run(input_data, working_dir)
@@ -104,7 +107,10 @@ class BaseTool(ABC):
     async def run(
         self, input_data: dict[str, Any], working_dir: Path
     ) -> ToolResult:
-        """具体工具应覆盖的核心实现；抛出的普通异常由 execute 转为错误结果。"""
+        """由具体工具实现读文件、写文件或执行命令等操作，并返回 ToolResult。
+
+        Agent 通过 execute() 调用本方法，以统一处理普通异常。
+        """
         ...
 
 
@@ -126,7 +132,7 @@ class ToolRegistry:
     # ------------------------------------------------------------------
 
     def register(self, tool: BaseTool) -> None:
-        """以 tool.name 为键将工具实例加入注册表。"""
+        """按 tool.name 保存工具实例，供 Agent 按名称查找；同名工具会替换旧实例。"""
         self._tools[tool.name] = tool
 
     def unregister(self, name: str) -> None:

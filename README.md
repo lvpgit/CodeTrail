@@ -2,7 +2,7 @@
 
 基于 Python 的轻量终端 Agent，通过文件操作与命令执行，辅助完成编程和本地自动化任务。
 
-CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次开发。原有 Agent 主循环、工具体系和子 Agent 能力来自上游；本项目新增完整交互裁剪、工具消息配对检查、本地会话保存与重启续聊，并改进命令超时和取消后的进程清理。项目遵循 MIT 许可证，原始版权声明保留在 [LICENSE](LICENSE) 中。
+CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次开发。原有 Agent 主循环、工具体系和子 Agent 能力来自上游；本项目新增完整交互裁剪、工具消息配对检查、本地会话保存与重启续聊、手动与自动上下文摘要，并改进命令超时和取消后的进程清理。项目遵循 MIT 许可证，原始版权声明保留在 [LICENSE](LICENSE) 中。
 
 ## 当前能力
 
@@ -15,7 +15,7 @@ CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次
 
 典型任务包括修改 Python 函数并运行已有测试、整理 Markdown 文档、通过脚本处理本地 CSV/JSON 文件。具体能力取决于模型、工具、权限和本地环境。
 
-当前 `/compact` 是消息裁剪，不生成摘要。交互模式在内存中运行对话，并将可恢复的快照保存到 SQLite；不支持恢复执行到一半的工具或审核界面。人工批准和危险命令规则不提供系统沙箱隔离。
+`/compact` 调用当前模型生成旧上下文摘要；自动模式在主 Agent 每次请求前检查估算预算，超出时调用同一套摘要逻辑。交互模式在内存中运行对话，并将可恢复的快照保存到 SQLite；不支持恢复执行到一半的工具或审核界面。人工批准和危险命令规则不提供系统沙箱隔离。
 
 ### 会话保存与重启续聊
 
@@ -29,14 +29,14 @@ CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次
 | `/history`、`/history all` | 查看最近 3 次用户交互，或当前保留的全部历史内容 |
 | `/resume <ID>` | 使用列表中的完整 ID 加载会话，并保存一次以记录选择，成为下次启动默认项 |
 | `/new` | 新建并保存空会话，旧会话保留，新会话成为下次启动默认项 |
-| `/compact` | 裁剪当前上下文并保存，重启后不会重新引入被裁掉的消息 |
-| `/clear` | 清空当前会话的消息、轮数和用量，并覆盖其已保存状态；失败时保持当前内存状态 |
+| `/compact` | 调用当前模型摘要旧消息，保留近期完整交互，成功后保存摘要与消息 |
+| `/clear` | 清空当前会话的摘要、消息、轮数和用量，并覆盖其已保存状态；失败时保持当前内存状态 |
 
-恢复只加载数据，不调用模型、不重放工具。只有新的用户输入才会触发下一次请求。使用当前配置创建的客户端、工具和系统提示词；历史模型名与当前配置不同时提示差异，不自动修改模型、凭据或批准设置。单次 `-p` 模式保持原行为，不自动保存或恢复会话。
+恢复只加载数据，不调用模型、不重放工具。新的普通输入或 `/compact` 可以触发请求。使用当前配置创建的客户端、工具和系统提示词；历史模型名与当前配置不同时提示差异，不自动修改模型、凭据或批准设置。单次 `-p` 模式也检查主 Agent 的上下文预算，但不自动保存或恢复会话。
 
 启动恢复或 `/resume` 切换后，会在终端自动展示最近 3 次用户输入及后续回复，以分隔线区分历史和新对话。工具调用及结果标记为历史记录；默认每段文本最多显示 4000 字符，工具参数和结果各显示 500 字符，超出时提示查看 `/history all`。这些限制只影响显示，不会裁剪 `messages` 或数据库；完整模式也不能找回已被 `/compact` 或 `/clear` 移除的内容。
 
-快照包含消息、累计模型调用轮数与 Token 用量，以及会话 ID、标题、项目目录、模型名、时间和格式版本。标题从首条输入截取，不调用模型生成；不序列化整个 Agent 或 Settings，也不把配置中的 API Key 保存为快照字段。消息正文和工具结果本身仍会原样保存。统计恢复到最近快照的数值，不代表完整计费账单。
+快照包含近期消息、`context_summary` 摘要、累计主循环轮数与 Token 用量，以及会话 ID、标题、项目目录、模型名、时间和格式版本。标题从首条输入截取，不调用模型生成；不序列化整个 Agent 或 Settings，也不把配置中的 API Key 保存为快照字段。保留的消息正文和工具结果仍会原样保存。统计恢复到最近快照的数值，不代表完整计费账单。当前快照版本为 2，兼容读取版本 1（摘要默认为空），下次保存时写入版本 2。
 
 每次 `agent.run()` 正常返回且消息校验通过后自动保存；正常返回不等于任务成功，工具错误和用户拒绝也可以构成合法历史。异常或中断不覆盖上一份快照。切换前若有未保存内容会先尝试保存；失败则保持当前会话。中断上下文无法保存时可用 `/clear` 显式丢弃，或重启恢复上次快照。
 
@@ -44,19 +44,47 @@ CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次
 
 阅读顺序：[session_state.py](src/codetrail/session_state.py) 定义可恢复数据与校验 → [session_store.py](src/codetrail/session_store.py) 负责事务存储 → [agent.py](src/codetrail/agent.py) 导出与恢复 → [ui.py](src/codetrail/ui.py) 控制保存和切换时机。
 
-### 上下文裁剪规则
+### 上下文摘要与保留规则
+
+模型实际接收的内容是：系统提示词 + 历史摘要 + 近期原始消息 + 工具定义。摘要单独保存在 `Agent.context_summary`，近期消息仍在 `Agent.messages`；摘要作为标注为历史参考的数据加入系统提示词，不伪装成新的用户请求。`/history` 和恢复会话时会分别展示摘要与原始消息。
+
+手动 `/compact` 和自动模式共同调用异步 `Agent.summarize_history()`：先确定完整交互边界，将「已有摘要 + 待移除的旧消息」交给当前客户端和模型生成新摘要；只保留目标、约束、关键改动、验证情况和待办。摘要请求不提供工具，也不进入工具执行循环，不需要另配模型或 API Key，但会产生一次额外模型调用及相应费用。摘要用量计入 `/usage`，不占主循环 `max_turns`。
 
 一次交互从用户输入开始，包含其后的模型回答、工具调用及结果，直到下一条用户输入之前。工具结果虽然也使用 `role="user"`，但不会被当成新交互的起点。
 
-- `/compact` 默认以 6 条消息为目标，保留目标内最近的完整交互；`Agent.compact_history(keep_recent=...)` 可指定其他正整数目标。
-- 最新交互本身超过目标时仍完整保留，界面会说明原因。因此该目标不是硬上限，也不是 Token 预算。
+- 摘要默认以 12 条原始消息为保留目标，由 `compact_keep_recent` 配置，保留目标内最近的完整交互；程序调用 `summarize_history(keep_recent=...)` 可临时覆盖配置。
+- 最新交互本身超过目标时仍完整保留。因此该目标不是硬上限，也不是 Token 预算。
 - 裁剪前检查工具调用及其紧邻结果：ID 必须非空、同一消息内不得重复、结果必须与前一条调用完整配对。多个工具和连续工具轮均不会被拆开。
-- 已有错配、孤立结果或未完成的工具调用会使裁剪被拒绝，原历史保持不变。不会伪造结果、重放工具或自动清空消息；用户可主动用 `/clear` 开始新对话。
+- 已有错配、孤立结果或未完成的工具调用会使摘要被拒绝，原历史保持不变。不会伪造结果、重放工具或自动清空消息；用户可主动用 `/clear` 开始新对话。
 - 保留的消息内容及累计轮数不变。最后一条尚未获得模型回复的普通用户输入可以保留。
 
 例如 `[用户输入, 工具调用 A, 工具结果 A, 最终回答]` 共 4 条消息，以 2 条为目标时仍保留全部 4 条；原来的直接切片会只留下工具结果和回答。
 
-实现见 [history.py](src/codetrail/history.py)，入口见 [Agent.compact_history](src/codetrail/agent.py)。这项改进只保证裁剪边界和工具配对，不是完整 API 格式校验，不修复中断任务，也没有实现自动摘要或跨会话长期记忆。
+摘要为空、输出被截断、包含工具调用、调用失败或取消、估算体积未减小时，都不替换原消息和原摘要；已经产生的模型用量不回滚。没有可摘要的旧交互时直接返回，不请求模型。手动成功后立即尝试保存；自动摘要在本次 `agent.run()` 正常返回并通过快照校验后随消息保存。后续执行若异常或中断，磁盘仍保留上一份成功快照。
+
+摘要响应校验失败时，提示会区分输出上限、空正文、工具调用和非正常结束，并显示 `stop_reason`、输出 Token 数、正文字符数及内容块类型，不展示响应正文或思考内容。若 `stop_reason='max_tokens'`，说明摘要达到输出上限，不能把已有片段视为完整摘要；可按提示调高 `summary_max_tokens` 后重试，这会增加允许的输出量，可能增加费用。若停止原因为 `end_turn` 但正文为空，或服务商没有返回正常停止原因，应检查兼容接口响应，而不是直接放宽校验。
+
+自动模式在**主 Agent 每次模型请求前**检查预算，包括工具结果返回后的下一轮。配置默认如下：
+
+| 配置 | 默认值 | 含义 / 环境变量 |
+|---|---|---|
+| `auto_compact` | `true` | 自动摘要开关；`CODETRAIL_AUTO_COMPACT` |
+| `context_budget` | `32000` | 输入及输出预留的估算 Token 总预算；`CODETRAIL_CONTEXT_BUDGET` |
+| `summary_max_tokens` | `8192` | 摘要请求最大输出；`CODETRAIL_SUMMARY_MAX_TOKENS` |
+| `compact_keep_recent` | `12` | 保留近期消息条数软目标（正整数，不是用户对话轮数）；`CODETRAIL_COMPACT_KEEP_RECENT` |
+
+```text
+/config set auto_compact false
+/config set context_budget 64000
+/config set summary_max_tokens 8192
+/config set compact_keep_recent 12
+```
+
+`/config set` 对这四个字段立即生效并写入项目 JSON；启动时优先级为项目 JSON > 全局 JSON > 环境变量 > 默认值。关闭自动摘要后仍检查预算，超出时提示手动 `/compact` 或调整配置。上面的预算只是配置示例，应根据实际服务商窗口设置，程序不自动查询模型窗口。增加 `compact_keep_recent` 能保留更多原始细节，也会减少压缩幅度；它不会恢复此前已经移除的旧原文。
+
+本地估算采用请求内容的 UTF-8 字节数 / 3 加消息开销，并为主请求预留 `max_tokens`，包含系统提示、摘要、消息和工具定义；摘要请求则预留 `summary_max_tokens`。这不是服务商的精确 Token 计数，仍可能低估或高估。一次检查最多尝试一次摘要；近期完整交互本身已超预算、摘要来源无法放入预算，或摘要后仍超预算时停止并提示，不反复摘要或静默丢弃历史。当前未实现分块摘要，也未接入子 Agent 独立循环的预算检查。
+
+阅读顺序：[compaction.py](src/codetrail/compaction.py) 的估算与摘要提示 → [history.py](src/codetrail/history.py) 的交互边界 → [agent.py](src/codetrail/agent.py) 的 `_prepare_context()` / `summarize_history()` → [ui.py](src/codetrail/ui.py) 的 `_dispatch_command()`。原 `Agent.compact_history()` 仍是纯裁剪辅助接口，不调用模型；现在 `/compact` 已改用摘要入口。摘要是有损压缩，不是完整原文归档或跨会话知识检索，也不能恢复中断任务。
 
 ### 命令执行可靠性
 
@@ -154,6 +182,7 @@ src/codetrail/
 ├── api_client.py        # Anthropic 流式接口
 ├── agent.py             # 主循环、消息历史、工具调度
 ├── history.py           # 完整交互裁剪与工具消息配对检查
+├── compaction.py        # 摘要提示词、历史摘要注入与本地预算估算
 ├── session_state.py     # 会话快照数据与加载校验
 ├── session_store.py     # SQLite 会话保存、加载与目录隔离
 ├── sub_agent.py         # 子 Agent
@@ -178,10 +207,10 @@ python -m pytest tests -q
 上下文裁剪的离线回归测试可单独运行，不调用模型 API：
 
 ```bash
-python -m pytest tests/unit/test_history_compaction.py tests/unit/test_agent.py -q
+python -m pytest tests/unit/test_history_compaction.py tests/unit/test_compaction.py tests/unit/test_compaction_config.py tests/unit/test_agent.py -q
 ```
 
-测试覆盖窗口落在工具结果处、并行和连续工具调用、过小窗口、错配与中断历史、界面提示，以及裁剪后继续请求且不重复执行工具。它们验证程序行为，不代表真实模型任务成功率或 Token 收益。
+测试覆盖窗口落在工具结果处、并行和连续工具调用、错配与中断历史、摘要合并、失败与取消不丢上下文、工具返回后再次检查预算、超预算停止及配置校验。它们验证程序行为，不代表真实模型摘要质量、任务成功率或实测 Token 收益。
 
 命令清理测试可单独运行：
 
@@ -197,6 +226,6 @@ python -m pytest tests/unit/tools/test_bash_tool.py tests/unit/tools/test_bash_c
 python -m pytest tests/unit/test_session_store.py tests/unit/test_session_ui.py -q
 ```
 
-测试覆盖独立 Python 进程读取、自动恢复最近会话、目录隔离、重启续聊、工具不重放、清空与裁剪后重启、事务写入失败、数据损坏、格式版本与并发覆盖冲突。测试不会读写真实用户的会话数据库，也不调用付费模型。
+测试覆盖独立 Python 进程读取、自动恢复最近会话、目录隔离、重启续聊、工具不重放、清空与摘要后重启、旧快照兼容、事务写入失败、数据损坏与并发覆盖冲突；使用离线 HTTP transport 检查恢复摘要传入真实 SDK，以及摘要请求不携带工具、使用独立输出限制。测试不会读写真实用户的会话数据库，也不调用付费模型。
 
-Token 预算、中断任务恢复等后续功能，在实现和验证后再记录为新增能力。`pic/` 中保留的是上游展示资源，未作为 CodeTrail 的运行验证或新品牌图标。
+精确 Token 计数、分块摘要、子 Agent 预算和中断任务恢复等后续功能，在实现和验证后再记录为新增能力。`pic/` 中保留的是上游展示资源，未作为 CodeTrail 的运行验证或新品牌图标。

@@ -98,6 +98,30 @@ def test_unknown_version_is_rejected(store, tmp_path):
         store.latest(tmp_path)
 
 
+def test_v1_snapshot_loads_and_next_save_upgrades_with_summary(store, tmp_path):
+    state = state_for()
+    store.save("old", state, tmp_path, "model")
+    legacy = state.to_dict()
+    del legacy["context_summary"]
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE sessions SET schema_version = 1, state_json = ?", (json.dumps(legacy),))
+    loaded = store.load("old", tmp_path)
+    assert loaded.state.context_summary == ""
+    loaded.state.context_summary = "Completed first task; tests not run."
+    store.save("old", loaded.state, tmp_path, "model", loaded.revision)
+    assert store.load("old", tmp_path).state == loaded.state
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT schema_version FROM sessions").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("summary", [None, [], {}, 1])
+def test_invalid_summary_is_rejected(summary):
+    payload = state_for().to_dict()
+    payload["context_summary"] = summary
+    with pytest.raises(ValueError, match="summary"):
+        SessionState.from_dict(payload)
+
+
 @pytest.mark.parametrize("mutation", [
     lambda state: state.update(messages="wrong"),
     lambda state: state.update(turn_count=True),
@@ -126,7 +150,7 @@ def test_state_export_excludes_credentials_and_keeps_client(settings, mock_regis
     client = agent.client
     agent.restore_state(state_for())
     snapshot = agent.export_state()
-    assert set(snapshot.to_dict()) == {"messages", "turn_count", "usage"}
+    assert set(snapshot.to_dict()) == {"messages", "turn_count", "usage", "context_summary"}
     assert settings.api_key not in json.dumps(snapshot.to_dict())
     snapshot.messages.clear()
     assert len(agent.messages) == 2

@@ -22,6 +22,9 @@ DEFAULT_MODEL: str = "qwen-plus"
 DEFAULT_MAX_TOKENS: int = 8192
 """每次 API 响应允许的最大输出 Token 数。"""
 
+DEFAULT_SUMMARY_MAX_TOKENS: int = 8192
+"""摘要请求的最大输出 Token 数，独立于正常回答上限配置。"""
+
 DEFAULT_MAX_TURNS: int = 50
 """每次用户输入允许的最大 Agent 循环轮数。"""
 
@@ -50,6 +53,12 @@ class Settings:
     max_tokens: int = DEFAULT_MAX_TOKENS
     max_turns: int = DEFAULT_MAX_TURNS
     timeout: int = DEFAULT_TIMEOUT
+    # 估算预算包括输入上下文和主请求的输出预留，并非模型真实窗口大小。
+    auto_compact: bool = True
+    context_budget: int = 32000
+    summary_max_tokens: int = DEFAULT_SUMMARY_MAX_TOKENS
+    # 保留近期完整交互的消息条数软目标，不是用户对话轮数。
+    compact_keep_recent: int = 12
 
     # 行为开关
     auto_approve: bool = False
@@ -94,7 +103,10 @@ class Settings:
 
         CLI 参数在本方法调用后应用，详见 main.py。
         """
-        return cls(
+        auto_compact = os.environ.get("CODETRAIL_AUTO_COMPACT", "true").strip().lower()
+        if auto_compact not in ("true", "1", "yes", "false", "0", "no"):
+            raise ValueError("CODETRAIL_AUTO_COMPACT must be true or false")
+        settings = cls(
             api_key=os.environ.get("ANTHROPIC_API_KEY", ""),
             auth_token=os.environ.get("ANTHROPIC_AUTH_TOKEN", ""),
             base_url=os.environ.get("ANTHROPIC_BASE_URL") or None,
@@ -109,7 +121,28 @@ class Settings:
             max_turns=int(
                 os.environ.get("CODETRAIL_MAX_TURNS", str(DEFAULT_MAX_TURNS))
             ),
+            auto_compact=auto_compact in ("true", "1", "yes"),
+            context_budget=int(os.environ.get("CODETRAIL_CONTEXT_BUDGET", "32000")),
+            summary_max_tokens=int(os.environ.get(
+                "CODETRAIL_SUMMARY_MAX_TOKENS", str(DEFAULT_SUMMARY_MAX_TOKENS),
+            )),
+            compact_keep_recent=int(os.environ.get("CODETRAIL_COMPACT_KEEP_RECENT", "12")),
         )
+        settings.validate_context_settings()
+        return settings
+
+    def validate_context_settings(self) -> None:
+        """检查摘要开关是否为布尔值，预算和保留条数是否为正整数。
+
+        不合法时抛出 ValueError，不修改配置。这里只检查值的类型与范围，
+        不判断预算是否适合当前模型，也不计算实际消息大小。
+        """
+        if not isinstance(self.auto_compact, bool):
+            raise ValueError("auto_compact must be true or false")
+        for key in ("context_budget", "summary_max_tokens", "compact_keep_recent"):
+            value = getattr(self, key)
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"{key} must be a positive integer")
 
 
 # ============================================================================

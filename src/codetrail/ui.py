@@ -175,6 +175,9 @@ class REPL:
             ask_permission=self._ask_permission,
             ask_user=self._ask_user_callback,
             on_turn_complete=self._on_turn_complete,
+            on_compaction=lambda message: self.console.print(
+                f"\n{message}", style="info", markup=False,
+            ),
             on_sub_agent_progress=self._on_sub_agent_progress,
             on_sub_agent_tool_start=self._on_sub_agent_tool_start,
             on_sub_agent_tool_end=self._on_sub_agent_tool_end,
@@ -222,7 +225,7 @@ class REPL:
 
                 # ---- 分发斜杠命令 ----
                 if user_input.startswith("/"):
-                    should_exit = self._handle_command(user_input)
+                    should_exit = await self._dispatch_command(user_input)
                     if should_exit:
                         break
                     continue
@@ -269,12 +272,14 @@ class REPL:
         self.console.print("\n[dim]👋  Goodbye![/]")
 
     def _report_unsaved_turn(self) -> None:
+        """提醒用户本轮未保存，磁盘仍保留上次快照；这里只显示提示，不改变状态。"""
         self.console.print(
             "This turn was not saved. The last saved snapshot is unchanged; "
             "use /clear to discard the interrupted context.", style="warning",
         )
 
     def _show_session(self, record: SessionRecord) -> None:
+        """显示会话 ID、标题和保存时间；历史模型与当前模型不同时也显示差异。"""
         self.console.print(
             f"Session {record.id}: {record.title}\nSaved: {record.updated_at}\n"
             f"Loaded {len(record.state.messages)} messages. /new starts a fresh conversation.",
@@ -287,6 +292,11 @@ class REPL:
             )
 
     def _adopt_session(self, record: SessionRecord) -> None:
+        """将 record 设为当前会话，恢复 Agent 数据并展示历史。
+
+        同步会话 ID 和写入版本，清除未保存、中断及流式展示标记。
+        这里只采用已读到或已保存的记录，不自行查询数据库或执行历史工具。
+        """
         # restore_state 在修改 Agent 前完成所有校验。
         self.agent.restore_state(record.state)
         self.session_id = record.id
@@ -304,7 +314,8 @@ class REPL:
         默认缩短长文本和工具输出；完整模式展示当前仍保留的全部内容。
         """
         messages = self.agent.messages
-        if not messages:
+        summary = self.agent.context_summary
+        if not messages and not summary:
             self.console.print("No conversation history yet.", style="muted")
             return
         starts = []
@@ -326,6 +337,9 @@ class REPL:
             return text
 
         self.console.print(Rule("Conversation history — display only", style="muted"))
+        if summary:
+            self.console.print("Earlier context summary (not the original transcript)", style="info")
+            self._render_markdown(preview(summary, 4000))
         if start:
             self.console.print(
                 f"Showing the last 3 user interactions; {len(starts) - 3} earlier hidden. "
@@ -368,7 +382,11 @@ class REPL:
         self.console.print(Rule("End of history", style="muted"))
 
     def _initialize_session(self) -> None:
-        """只自动恢复当前工作目录最近保存的会话，不发起模型请求。"""
+        """启动时查找当前工作目录最近保存的会话，找到后恢复并展示。
+
+        没有记录时保持新会话；记录损坏时显示原因，不自动换用更早的记录。
+        不请求模型，首次正常完成用户任务后才保存新会话。
+        """
         try:
             # 最近会话的历史内容
             record = self.session_store.latest(self.settings.working_dir)
@@ -383,7 +401,12 @@ class REPL:
         )
 
     def _save_session(self, state: SessionState | None = None) -> bool:
-        """保存失败，保留内存和旧快照；显式传入状态用于事务式清空会话。"""
+        """将当前会话写入数据库，成功返回 True，无法保存时提示并返回 False。
+
+        不传 state 时，导出 Agent 当前状态；本轮仍处于中断状态则拒绝保存。
+        显式传入 state 时保存指定状态，成功后再装入 Agent，/clear 用它保存空会话。
+        保存成功后更新 revision，并清除未保存和中断标记；失败不替换内存或旧快照。
+        """
         if state is None and self._session_incomplete:
             self._report_unsaved_turn()
             return False
@@ -403,7 +426,12 @@ class REPL:
         return True
 
     def _switch_session(self, session_id: str | None) -> None:
-        """切换前处理未保存内容；显式选中的会话保存一次，作为下次启动默认项。"""
+        """切换到指定 ID 的会话；session_id 为 None 时新建空会话。
+
+        当前会话有未保存内容时先尝试保存，失败就停止切换。
+        目标会话也保存一次以更新时间，使它成为该目录下次启动时默认恢复的会话，
+        然后用 _adopt_session() 替换内存状态并展示历史。
+        """
         try:
             target = (
                 self.session_store.load(session_id, self.settings.working_dir)
@@ -426,6 +454,7 @@ class REPL:
             self.console.print(f"Session switch failed: {exc}", style="warning", markup=False)
 
     def _list_sessions(self) -> None:
+        """查询并显示当前工作目录的会话列表，用星号标出正在使用的会话。"""
         try:
             rows = self.session_store.list_sessions(self.settings.working_dir)
         except SessionStoreError as exc:
@@ -469,6 +498,29 @@ class REPL:
     # 斜杠命令分发
     # ------------------------------------------------------------------
 
+    async def _dispatch_command(self, cmd: str) -> bool:
+        """执行用户输入的斜杠命令，返回是否退出程序。
+
+        /compact 需要等待模型摘要：成功后保存，失败则显示原因并保留上下文。
+        其他命令交给同步的 _handle_command()，只有退出命令返回 True。
+        """
+        if cmd.strip().split(maxsplit=1)[0].lower() != "/compact":
+            return self._handle_command(cmd)
+        self.console.print("Summarizing older context with the current model…", style="info")
+        try:
+            changed = await self.agent.summarize_history()
+        except Exception as exc:
+            self.console.print(f"Context unchanged: {exc}", style="warning", markup=False)
+            return False
+        if not changed:
+            self.console.print("No older complete interactions to summarize.", style="muted")
+            return False
+        self._session_dirty = True
+        # 摘要核心已验证消息完整配对，允许显式保存这个可继续对话的状态。
+        self._session_incomplete = False
+        self._save_session()
+        return False
+
     def _handle_command(self, cmd: str) -> bool:
         """分发以 / 开头的完整命令 cmd；返回 True 表示退出 REPL，False 表示继续。"""
         parts = cmd.strip().split(maxsplit=1)
@@ -503,30 +555,6 @@ class REPL:
         if command == "/clear":
             if self._save_session(SessionState()):
                 self.console.print("[success]✓  Current conversation cleared and saved.[/]")
-            return False
-
-        if command == "/compact":
-            before = len(self.agent.messages)
-            try:
-                self.agent.compact_history()
-            except ValueError as exc:
-                self.console.print(
-                    f"History unchanged: {exc}. Use /clear to start a new conversation.",
-                    style="warning", markup=False,
-                )
-                return False
-            kept = len(self.agent.messages)
-            self.console.print(
-                f"[success]✓  History: {before} → {kept} messages "
-                "(complete user interactions kept).[/]"
-            )
-            if kept > 6:
-                self.console.print(
-                    "The latest interaction exceeds the 6-message target; kept it intact.",
-                    style="muted",
-                )
-            self._session_dirty = True
-            self._save_session()
             return False
 
         if command == "/usage":
@@ -566,7 +594,7 @@ class REPL:
             ("/resume <ID>",    "Load a saved session without replaying tools"),
             ("/new",            "Start a new session and keep the previous one"),
             ("/clear",          "Clear and save the current session (including usage)"),
-            ("/compact",        "Keep recent complete interactions (target: 6 messages)"),
+            ("/compact",        "Summarize older context using the current model (API call)"),
             ("/usage",          "Display cumulative token usage statistics"),
             ("/config",         "View effective config  (from codetrail.json + env)"),
             ("/exit",           "Exit the application  (Ctrl+D also works)"),
@@ -698,7 +726,19 @@ class REPL:
                 "model":      ("CODETRAIL_MODEL", "ANTHROPIC_MODEL"),
                 "max_tokens": "CODETRAIL_MAX_TOKENS",
                 "max_turns":  "CODETRAIL_MAX_TURNS",
+                "auto_compact": "CODETRAIL_AUTO_COMPACT",
+                "context_budget": "CODETRAIL_CONTEXT_BUDGET",
+                "summary_max_tokens": "CODETRAIL_SUMMARY_MAX_TOKENS",
+                "compact_keep_recent": "CODETRAIL_COMPACT_KEEP_RECENT",
             }
+            # 摘要配置沿用数值配置的合并规则：本地 JSON > 全局 JSON > 环境变量。
+            if field in (
+                "auto_compact", "context_budget", "summary_max_tokens", "compact_keep_recent",
+            ):
+                if local_val is not None:
+                    return f"local:{local_path.name}"
+                if global_val is not None:
+                    return "global:~/.codetrail"
             env_keys = env_map.get(field, "")
             if isinstance(env_keys, str):
                 env_keys = (env_keys,)
@@ -739,6 +779,16 @@ class REPL:
             ("max_turns",    str(s.max_turns),       local_cfg.max_turns,    "max_turns"),
             ("auto_approve", str(s.auto_approve),   local_cfg.auto_approve, "auto_approve"),
             ("timeout",      str(s.timeout),         local_cfg.timeout,      "timeout"),
+            ("auto_compact", str(s.auto_compact), local_cfg.auto_compact, "auto_compact"),
+            ("context_budget", str(s.context_budget), local_cfg.context_budget, "context_budget"),
+            (
+                "summary_max_tokens", str(s.summary_max_tokens),
+                local_cfg.summary_max_tokens, "summary_max_tokens",
+            ),
+            (
+                "compact_keep_recent", str(s.compact_keep_recent),
+                local_cfg.compact_keep_recent, "compact_keep_recent",
+            ),
         ]
         for field_name, value, local_val, field_key in rows:
             global_val = getattr(global_cfg, field_key, None)
@@ -1098,10 +1148,12 @@ class REPL:
     async def _ask_permission(
         self, tool_name: str, summary: str, input_data: dict[str, Any]
     ) -> bool:
-        """向用户请求写工具或 Task 的执行许可。
+        """显示即将执行的操作，等待用户选择，返回是否允许执行。
 
-        Edit 显示 old_str/new_str 差异；Write 显示覆盖差异或新增内容；Task 展示类型、名称及最多 300 字符的任务预览；其他工具显示摘要。
-        y、yes 或回车批准一次；n/no 拒绝；a/always 开启整个会话自动批准。EOF 或中断按拒绝处理。参数包含 tool_name、summary 和完整 input_data；返回批准布尔值。
+        根据 tool_name 和 input_data 展示文件差异或子任务内容，其他工具显示 summary。
+        同步输入函数在线程池中等待键盘；当前协程在 await 处暂停，不阻塞事件循环。
+        输入返回后继续判断：y/yes/回车返回 True，a/always 还会开启后续自动批准，
+        其他输入、EOF 或键盘中断返回 False。本函数只确认权限，不执行工具。
         """
         if tool_name == "Task":
             # 为创建子 Agent 显示专门的权限面板。

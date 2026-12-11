@@ -1,14 +1,11 @@
 """验证裁剪保留完整用户交互，且不会产生孤立或错配的工具消息。"""
 
 from copy import deepcopy
-from io import StringIO
 from unittest.mock import AsyncMock
 
 import pytest
-from rich.console import Console
 
 from codetrail.agent import Agent, make_tool_result_message, make_user_message
-from codetrail.ui import REPL, THEME
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 
 
@@ -195,41 +192,3 @@ async def test_next_request_uses_compacted_history_without_reexecuting_tools(
     assert client.last_messages == [*retained, make_user_message("continue")]
     assert execute.await_count == 1
     assert client.call_count == 4
-
-
-@pytest.mark.parametrize("case", ["trimmed", "oversized", "invalid", "empty"])
-def test_compact_command_reports_actual_outcome(agent, case):
-    if case == "trimmed":
-        agent.messages = [make_user_message("q"), text_reply()] * 5
-    elif case == "oversized":
-        agent.messages = [
-            make_user_message("long task"),
-            tool_call("a"), tool_results("a"),
-            tool_call("b"), tool_results("b"),
-            tool_call("c"), tool_results("c"), text_reply(),
-        ]
-    elif case == "invalid":
-        agent.messages = [make_user_message("interrupted"), tool_call("a")]
-    original = deepcopy(agent.messages)
-    output = StringIO()
-    repl = REPL.__new__(REPL)
-    repl.agent = agent
-    repl._save_session = lambda: True  # 本用例只验证裁剪提示；持久化另有集成测试。
-    repl.console = Console(file=output, theme=THEME, width=160, color_system=None)
-
-    assert repl._handle_command("/compact") is False
-
-    display = output.getvalue()
-    if case == "trimmed":
-        assert "10 → 6 messages" in display
-        assert agent.messages == original[-6:]
-    elif case == "oversized":
-        assert "8 → 8 messages" in display
-        assert "exceeds the 6-message target" in display
-        assert agent.messages == original
-    elif case == "invalid":
-        assert "History unchanged" in display
-        assert "no results" in display
-        assert agent.messages == original
-    else:
-        assert "0 → 0 messages" in display

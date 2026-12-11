@@ -171,12 +171,14 @@ class MockAPIClient:
         self.last_messages: list[dict[str, Any]] = []
         self.last_system: str = ""
         self.last_tools: list[dict[str, Any]] | None = None
+        self.requests: list[dict[str, Any]] = []
 
     async def stream_message(  # type: ignore[override]
         self,
         messages: list[dict[str, Any]],
         system: Any,
         tools: list[dict[str, Any]] | None = None,
+        max_tokens: int | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
         """弹出下一条预设响应并以异步生成器回放。
 
@@ -186,6 +188,10 @@ class MockAPIClient:
         self.last_messages = list(messages)
         self.last_system = system if isinstance(system, str) else str(system)
         self.last_tools = tools
+        from copy import deepcopy
+        self.requests.append(deepcopy({
+            "messages": messages, "system": system, "tools": tools, "max_tokens": max_tokens,
+        }))
 
         if not self._responses:
             raise IndexError(

@@ -18,10 +18,17 @@ from codetrail.api_client import (
     TokenUsage,
     ToolUseBlock,
 )
+from codetrail.compaction import (
+    SUMMARY_PROMPT,
+    ContextBudgetError,
+    estimate_context,
+    summary_messages,
+    with_summary,
+)
 from codetrail.config import Settings
 from codetrail.history import compact_messages
 from codetrail.prompts import build_system_prompt, tools_to_api_schema
-from codetrail.session_state import SessionState, USAGE_KEYS
+from codetrail.session_state import USAGE_KEYS, SessionState
 from codetrail.tools import (
     SubAgentTool,
     ToolRegistry,
@@ -105,6 +112,7 @@ class AgentCallbacks:
     ask_permission: Callable[[str, str, dict], Awaitable[bool]] | None = None
     ask_user: Callable[[str], Awaitable[str]] | None = None
     on_turn_complete: Callable[[int, int], None] | None = None
+    on_compaction: Callable[[str], None] | None = None
     on_sub_agent_progress: Callable[[int, int, str], Awaitable[None]] | None = None
     # 子 Agent 开始执行内部工具时调用。
     # 签名：(tool_name: str, input_data: dict) -> None。
@@ -135,6 +143,7 @@ class Agent:
         self.callbacks = callbacks or AgentCallbacks()
         self.client = APIClient(settings)
         self.messages: list[dict[str, Any]] = []
+        self.context_summary = ""
         self._turn_count: int = 0
 
         # ---- 向子 Agent 工具注入父上下文 ----
@@ -168,15 +177,18 @@ class Agent:
     # ------------------------------------------------------------------
 
     async def run(self, user_input: str) -> str:
-        """处理一次用户输入，返回最终回答或停止标记。
+        """执行用户的一次请求，把过程中产生的消息留在 Agent 中，并返回最后的回答文本。
 
-        模型请求工具时可能产生多次 API 往返。非 tool_use 响应（如 end_turn 或 max_tokens）结束循环；达到 settings.max_turns 时返回带 [max_turns_reached] 前缀的可恢复部分文本。若流没有产生完整响应，返回 [Error: no response from API]；实际抛出的 API 异常向调用方传播。
+        先追加 user_input，再循环请求模型；模型要求使用工具时执行工具、记录结果，
+        然后继续请求。每次请求前检查预算，必要时摘要旧消息。实时输出通过回调交给 UI。
 
-        参数 user_input 为用户输入字符串。
+        模型不再请求工具时结束，包括正常完成和输出达到上限；当前不会自动续写。
+        达到 max_turns 时返回带停止标记的部分结果；没有完整响应时返回错误文本。
+        API 或预算异常向外抛出。本函数不保存数据库，也不回滚已产生的消息或文件修改。
         """
         self.messages.append(make_user_message(user_input))
 
-        system_prompt = build_system_prompt(
+        base_system = build_system_prompt(
             self.settings,
             tool_names=self.registry.tool_names,
         )
@@ -186,6 +198,8 @@ class Agent:
         turns = 0
 
         while turns < self.settings.max_turns:
+            # 检查预算，并将基础提示词与当前 摘要组合
+            system_prompt = await self._prepare_context(base_system, tool_schemas)
             turns += 1
             self._turn_count += 1
 
@@ -257,9 +271,10 @@ class Agent:
     # ------------------------------------------------------------------
 
     def _relay_stream_event(self, event: StreamEvent) -> None:
-        """把流事件转发给界面回调。（就是调用ui这边的函数，显示在终端）
+        """根据流事件类型调用对应的界面函数，让文本和工具状态及时显示出来。
 
-        Task 在流式阶段没有完整参数，也尚未获得批准，因此暂不触发 on_tool_start；批准后由 _run_single_tool 显示。
+        这里只负责通知界面，不执行工具。Task 的开始提示推迟到权限判断之后，
+        因为流式阶段还没有完整参数，也不能确定用户会不会批准。
         """
         if event.type == "text" and self.callbacks.on_text:
             self.callbacks.on_text(event.data)
@@ -277,9 +292,10 @@ class Agent:
     async def _execute_tools(
         self, tool_uses: list[ToolUseBlock]
     ) -> list[dict[str, Any]]:
-        """批量执行 tool_uses，返回按原始调用顺序排列的 tool_result 字典。
+        """执行模型在一次响应中请求的多个工具，返回可发回模型的结果列表。
 
-        先用 asyncio.gather 调度只读工具，再依次执行其余工具。结果顺序保持不变，但执行顺序可能因分组而改变。
+        先并发运行只读工具，等它们结束后再逐个运行其他工具。
+        实际执行顺序可能改变，但返回结果仍按模型最初的调用顺序排列，并带对应调用 ID。
         """
         # 分为只读并发组和其他顺序执行组。
         read_only: list[ToolUseBlock] = []
@@ -321,9 +337,11 @@ class Agent:
     async def _run_single_tool(
         self, tu: ToolUseBlock
     ) -> dict[str, Any]:
-        """检查权限并执行一次工具调用 tu，返回 API 历史所需的 tool_result 字典。
+        """按 tu 中的名称找到工具，确认权限后执行，并把输出包装成 tool_result。
 
-        auto_approve=True 时不询问；只读工具和 SAFE_TOOLS 自动批准；其他工具在 ask_permission 回调存在时询问。
+        自动批准模式、只读工具和 SAFE_TOOLS 不询问用户；其他工具在配置了审核回调时，
+        await 该回调等待批准。用户拒绝或工具不存在时直接返回错误结果，不执行工具。
+        返回的 tool_use_id 对应本次调用；结果稍后由 run() 加入消息历史。
         """
         tool = self.registry.get(tu.name)
         if not tool:
@@ -382,32 +400,181 @@ class Agent:
     # ------------------------------------------------------------------
 
     def clear_history(self) -> None:
-        """清空消息历史并重置轮数计数器。"""
+        """清空内存中的消息和摘要，并将主循环轮数归零；不清零用量，也不写数据库。"""
         self.messages.clear()
+        self.context_summary = ""
         self._turn_count = 0
 
     def export_state(self) -> SessionState:
-        """导出经过校验的独立快照，不包含客户端、配置和工具实例。"""
+        """把 Agent 当前内存中的消息、摘要、累计轮数和用量转换成 SessionState 快照。
+
+        先校验数据，再返回独立副本；不修改当前 Agent，也不直接写数据库。
+        UI 保存会话前调用它，再把返回值交给 SessionStore.save()。
+        客户端、工具和 API 凭据不放入快照；状态不合法时抛出 ValueError。
+        """
         return SessionState.from_dict({
             "messages": self.messages,
             "turn_count": self._turn_count,
             "usage": {key: getattr(self.client.usage, key) for key in USAGE_KEYS},
+            "context_summary": self.context_summary,
         })
 
     def restore_state(self, state: SessionState) -> None:
-        """先完整校验再替换数据；不调用模型或重放历史工具。"""
+        """用传入快照替换 Agent 的消息、摘要、累计轮数和用量。
+
+        先校验并复制 state，全部通过后才修改内存；校验失败时原状态不变。
+        启动恢复、切换或清空会话时使用。客户端和工具继续使用现有实例，
+        不读取数据库、不请求模型，也不会重新执行历史中记录的工具。
+        """
         checked = SessionState.from_dict(state.to_dict())
         usage = TokenUsage(**checked.usage)
         self.messages = checked.messages
         self._turn_count = checked.turn_count
         self.client.usage = usage
+        self.context_summary = checked.context_summary
+
+    async def _prepare_context(self, system: str, tools: list[dict]) -> str:
+        """准备下一次主模型请求的系统提示词，并确保估算总量不超过配置预算。
+
+        把基础提示词 system 与已有摘要组合，再计算消息、工具和输出预留的总量。
+        未超预算时直接返回组合后的提示词；超限且允许自动摘要时，尝试摘要一次。
+        无法压缩到预算内时抛出 ContextBudgetError，阻止后续主模型请求。
+        摘要成功会更新 messages 和 context_summary，但这里不保存数据库。
+        """
+        self.settings.validate_context_settings()
+        combined = with_summary(system, self.context_summary)
+        estimate = estimate_context(self.messages, combined, tools, self.settings.max_tokens)
+        if estimate <= self.settings.context_budget:
+            return combined
+        if not self.settings.auto_compact:
+            raise ContextBudgetError(
+                f"Estimated context {estimate} exceeds budget {self.settings.context_budget}; "
+                "use /compact or increase context_budget."
+            )
+        if self.callbacks.on_compaction:
+            self.callbacks.on_compaction(
+                f"Estimated context {estimate}: automatically summarizing…"
+            )
+        changed = await self.summarize_history(system=system, tools=tools, require_budget=True)
+        if not changed:
+            raise ContextBudgetError(
+                "Context exceeds budget but there are no older complete interactions to summarize. "
+                "Increase context_budget, reduce the input, or start a new session."
+            )
+        return with_summary(system, self.context_summary)
+
+    async def summarize_history(
+        self, keep_recent: int | None = None, *, system: str | None = None,
+        tools: list[dict] | None = None, require_budget: bool = False,
+    ) -> bool:
+        """用一次模型请求总结旧消息，成功后用新摘要和近期消息替换原上下文。
+
+        keep_recent 指定近期消息保留目标，省略时读取 compact_keep_recent 配置。
+        先按完整交互选出近期消息，再把其余旧消息与已有摘要一起交给当前模型总结。
+        摘要请求不提供工具；响应完整、正文非空且上下文变小后，才替换内存状态。
+        require_budget=True 时还要求压缩结果满足总预算，自动摘要使用这个选项。
+
+        成功替换返回 True，没有旧消息可摘要返回 False；校验失败或请求异常向外抛出，
+        原消息和摘要保持不变，但已产生的模型用量不会回滚。摘要不占主循环 max_turns。
+        本函数不写数据库；由 UI 在手动摘要成功后或用户任务正常返回后保存。
+        """
+        self.settings.validate_context_settings()
+        if keep_recent is None:
+            keep_recent = self.settings.compact_keep_recent
+        retained = compact_messages(self.messages, keep_recent)
+        removed = len(self.messages) - len(retained)
+        if not removed:
+            return False
+        if system is None:
+            system = build_system_prompt(self.settings, tool_names=self.registry.tool_names)
+        if tools is None:
+            tools = tools_to_api_schema(self.registry.all_tools)
+        budget = self.settings.context_budget
+        if require_budget and estimate_context(
+            retained, system, tools, self.settings.max_tokens,
+        ) > budget:
+            raise ContextBudgetError(
+                "The retained recent interactions exceed context_budget; cannot split tool chains. "
+                "Reduce compact_keep_recent or increase context_budget."
+            )
+        source = summary_messages(self.context_summary, self.messages[:removed])
+        source_estimate = estimate_context(
+            source, SUMMARY_PROMPT, None, self.settings.summary_max_tokens,
+        )
+        if source_estimate > budget:
+            raise ContextBudgetError(
+                "Summary source exceeds context_budget; increase the budget before summarizing."
+            )
+        response = None
+        async for event in self.client.stream_message(
+            messages=source, system=SUMMARY_PROMPT, tools=None,
+            max_tokens=self.settings.summary_max_tokens,
+        ):
+            if event.type == "done":
+                response = event.data
+        if response is None:
+            raise ContextBudgetError(
+                "Summary stream ended without a completed response. "
+                "Check the connection and the provider's streaming response, then retry /compact."
+            )
+        # 仅展示响应元数据，不打印摘要正文、思考内容或工具参数。
+        details = (
+            f"stop_reason={response.stop_reason!r}, "
+            f"output_tokens={response.usage.get('output_tokens', 'unknown')}, "
+            f"text_chars={len(response.text.strip())}, "
+            f"blocks={[type(block).__name__ for block in response.content_blocks]}"
+        )
+        if response.stop_reason == "max_tokens":
+            raise ContextBudgetError(
+                f"Summary reached its output limit summary_max_tokens="
+                f"{self.settings.summary_max_tokens} ({details}). "
+                "The response may be truncated; no partial summary was saved. "
+                f"Try /config set summary_max_tokens {self.settings.summary_max_tokens * 2} "
+                "and retry /compact. This increases the allowed output and may increase cost."
+            )
+        if response.tool_uses or response.stop_reason == "tool_use":
+            raise ContextBudgetError(
+                f"Summary requested tools even though none were provided ({details}). "
+                "No tools were executed. Check that the provider/model supports text-only summaries."
+            )
+        if response.stop_reason != "end_turn":
+            raise ContextBudgetError(
+                f"Summary did not report a normal completion ({details}). "
+                "Expected Anthropic stop_reason='end_turn'; check the provider response."
+            )
+        if not response.text.strip():
+            raise ContextBudgetError(
+                f"Summary completed without final text ({details}). "
+                "Thinking blocks do not count as a summary. Check the provider response."
+            )
+        summary = response.text.strip()
+        before = estimate_context(
+            self.messages, with_summary(system, self.context_summary),
+            tools, self.settings.max_tokens,
+        )
+        after = estimate_context(
+            retained, with_summary(system, summary), tools, self.settings.max_tokens,
+        )
+        if after >= before:
+            raise ContextBudgetError("Summary did not reduce estimated context; context unchanged.")
+        if require_budget and after > budget:
+            raise ContextBudgetError("Summarized context still exceeds budget; context unchanged.")
+        self.context_summary = summary
+        self.messages = retained
+        if self.callbacks.on_compaction:
+            self.callbacks.on_compaction(
+                f"Context summarized: {removed} older messages, "
+                f"estimated budget {before} → {after}."
+            )
+        return True
 
     def compact_history(self, keep_recent: int = 6) -> None:
-        """保留最近完整用户交互，并检查工具调用与结果配对。
+        """直接移除较早消息，只保留近期完整交互，不为被移除内容生成摘要。
 
-        keep_recent 是消息条数软目标；最新交互超出目标时仍完整保留。
-        非法目标或已有工具配对错误会抛出 ValueError，原历史保持不变。
-        不生成摘要，不重置累计轮数，也不修复未完成的工具执行。
+        keep_recent 是消息条数软目标，最新交互超过目标时仍完整保留。
+        先检查工具配对，错误时抛出 ValueError 并保持原历史。
+        这是保留的纯裁剪接口；现在 /compact 使用 summarize_history()。
+        不改变已有摘要、累计轮数或用量，也不保存数据库。
         """
         retained = compact_messages(self.messages, keep_recent)
         removed = len(self.messages) - len(retained)
@@ -416,7 +583,7 @@ class Agent:
 
     @property
     def turn_count(self) -> int:
-        """跨所有用户输入累计的 API 请求轮数。"""
+        """跨所有用户输入累计的主循环请求轮数，不含摘要和子 Agent 请求。"""
         return self._turn_count
 
 

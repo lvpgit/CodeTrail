@@ -59,6 +59,16 @@ class TestTokenUsage:
         u.add({})  # 没有任何字段也不应抛出异常
         assert u.total == 0
 
+    def test_add_handles_null_optional_cache_counts(self) -> None:
+        u = TokenUsage(cache_read_tokens=7, cache_creation_tokens=2)
+        u.add({
+            "input_tokens": 10, "output_tokens": 5,
+            "cache_read_input_tokens": None, "cache_creation_input_tokens": None,
+        })
+        assert u.total == 15
+        assert u.cache_read_tokens == 7
+        assert u.cache_creation_tokens == 2
+
     def test_summary_format(self) -> None:
         u = TokenUsage(input_tokens=1000, output_tokens=500)
         summary = u.summary()
