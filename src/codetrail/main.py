@@ -164,8 +164,12 @@ def cli(
     # ---- 按模式启动 ----
     if prompt:
         # 单次输入模式：执行后退出
+        from codetrail.skills import SkillError
         from codetrail.ui import run_single_prompt
-        asyncio.run(run_single_prompt(settings, prompt))
+        try:
+            asyncio.run(run_single_prompt(settings, prompt))
+        except SkillError as exc:
+            raise click.ClickException(str(exc)) from exc
     else:
         # 交互 REPL 模式
         from codetrail.ui import REPL

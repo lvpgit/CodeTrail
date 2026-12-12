@@ -3,6 +3,9 @@
 !.env.example
 .venv/
 docs
+!/docs/
+/docs/*
+!/docs/Skill接入与实现.md
 greeting.txt
 
 # Python 缓存与构建产物
@@ -18,3 +21,14 @@ build/
 # 本地凭据与运行配置
 codetrail.json
 .codetrail/
+
+# 只跟踪两个项目示例，其他本地技能、凭据和运行数据继续忽略。
+!/.codetrail/
+/.codetrail/*
+!/.codetrail/skills/
+/.codetrail/skills/*
+!/.codetrail/skills/code-review/
+!/.codetrail/skills/write-test/
+/.codetrail/skills/*/*
+!/.codetrail/skills/code-review/SKILL.md
+!/.codetrail/skills/write-test/SKILL.md

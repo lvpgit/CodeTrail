@@ -11,6 +11,7 @@ CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次
 - 并发调度只读工具，顺序执行其他工具；交互模式支持人工批准。
 - 将任务委托给独立消息上下文的子 Agent。
 - 连接 stdio / Streamable HTTP MCP 服务，将发现的工具接入主 Agent；用 `/mcp` 查看状态。
+- 按需加载 Skill 任务指南。模型可以通过 `LoadSkill` 选择指南，也可以用 `/skill` 手动指定。
 - 显示累计 Token 用量，提供 `/help`、`/clear`、`/compact`、`/usage`、`/config`、`/exit`。
 - 按工作目录自动恢复最近保存的会话，通过 `/sessions`、`/resume <ID>`、`/new` 管理会话。
 
@@ -47,9 +48,9 @@ CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次
 
 ### 上下文摘要与保留规则
 
-模型实际接收的内容是：系统提示词 + 历史摘要 + 近期原始消息 + 工具定义。摘要单独保存在 `Agent.context_summary`，近期消息仍在 `Agent.messages`；摘要作为标注为历史参考的数据加入系统提示词，不伪装成新的用户请求。`/history` 和恢复会话时会分别展示摘要与原始消息。
+主模型接收系统提示词、历史摘要、近期消息和工具定义。摘要单独保存在 `Agent.context_summary`，作为历史参考加入系统提示词。近期消息保存在 `Agent.messages`，必要时请求中会使用工具输出预览。`/history` 和恢复会话时会分别展示摘要与保留的原始消息。
 
-手动 `/compact` 和自动模式共同调用异步 `Agent.summarize_history()`：先确定完整交互边界，将「已有摘要 + 待移除的旧消息」交给当前客户端和模型生成新摘要；只保留目标、约束、关键改动、验证情况和待办。摘要请求不提供工具，也不进入工具执行循环，不需要另配模型或 API Key，但会产生一次额外模型调用及相应费用。摘要用量计入 `/usage`，不占主循环 `max_turns`。
+手动 `/compact` 和自动模式共用 `Agent._summarize_history()`。它先确定完整交互边界，再将已有摘要和旧消息交给当前模型生成新摘要，保留目标、约束、关键改动、验证情况和待办。摘要请求不提供工具，也不进入工具执行循环。每次摘要会增加一次模型调用及相应费用，用量计入 `/usage`，不占主循环 `max_turns`。
 
 一次交互从用户输入开始，包含其后的模型回答、工具调用及结果，直到下一条用户输入之前。工具结果虽然也使用 `role="user"`，但不会被当成新交互的起点。
 
@@ -83,7 +84,14 @@ CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次
 
 `/config set` 对这四个字段立即生效并写入项目 JSON；启动时优先级为项目 JSON > 全局 JSON > 环境变量 > 默认值。关闭自动摘要后仍检查预算，超出时提示手动 `/compact` 或调整配置。上面的预算只是配置示例，应根据实际服务商窗口设置，程序不自动查询模型窗口。增加 `compact_keep_recent` 能保留更多原始细节，也会减少压缩幅度；它不会恢复此前已经移除的旧原文。
 
-本地估算采用请求内容的 UTF-8 字节数 / 3 加消息开销，并为主请求预留 `max_tokens`，包含系统提示、摘要、消息和工具定义；摘要请求则预留 `summary_max_tokens`。这不是服务商的精确 Token 计数，仍可能低估或高估。一次检查最多尝试一次摘要；近期完整交互本身已超预算、摘要来源无法放入预算，或摘要后仍超预算时停止并提示，不反复摘要或静默丢弃历史。当前未实现分块摘要，也未接入子 Agent 独立循环的预算检查。
+本地估算包含系统提示、摘要、消息和工具定义，按 UTF-8 字节数 / 3 加消息开销计算。主请求预留 `max_tokens`，摘要请求预留 `summary_max_tokens`。估算可能与服务商实际计数不同。
+
+**为什么只保留 4 条消息还会超预算？** 一次搜索就可能返回几万字，条数无法限制每条消息的大小。开启自动压缩时，程序这样处理。
+
+- 按条数保留后仍超预算时，按完整交互把较早内容移入摘要，至少保留当前任务。每次检查最多发一次摘要请求。
+- 如果仅当前任务加系统提示、已有摘要、工具定义和输出预留就超预算，先尝试只在请求副本里保留长工具输出的首尾。能放下就直接继续，不调用摘要模型。工具调用、结果 ID、报错标记、人工答复和 Skill 指令都保留。
+- 主请求或摘要材料使用预览时，终端会提示。模型看不到省略的中间内容。预览本身不改写原始消息，但摘要成功后旧交互仍会被摘要替换，重要细节应按需重新读取。
+- 预览后仍放不下或摘要失败时，停止并保留上次成功快照。可用 `/exit` 退出后在原目录重启。`/clear` 会清空当前会话已保存的历史。当前未实现分块摘要，子 Agent 的独立循环也未接入这套检查。
 
 阅读顺序：[compaction.py](src/codetrail/compaction.py) 的估算与摘要提示 → [history.py](src/codetrail/history.py) 的交互边界 → [agent.py](src/codetrail/agent.py) 的 `_prepare_context()` / `summarize_history()` → [ui.py](src/codetrail/ui.py) 的 `_dispatch_command()`。原 `Agent.compact_history()` 仍是纯裁剪辅助接口，不调用模型；现在 `/compact` 已改用摘要入口。摘要是有损压缩，不是完整原文归档或跨会话知识检索，也不能恢复中断任务。
 
@@ -149,6 +157,20 @@ codetrail --help
 ```
 
 单次输入模式会自动批准工具调用。需要逐次人工审核时使用交互模式；交互模式的 `--auto` 选项同样会开启自动批准。
+
+## Skill 任务指南
+
+项目提供 [代码审查](.codetrail/skills/code-review/SKILL.md) 和 [编写测试](.codetrail/skills/write-test/SKILL.md) 两个示例。旧环境需更新项目依赖以安装 PyYAML。进入 CodeTrail 后可以这样使用。
+
+```text
+/skills
+/skill code-review 审查 src/codetrail/agent.py 的工具调度逻辑
+/skill write-test 为指定函数补充边界测试
+```
+
+也可以直接提出任务，让模型根据技能描述选择是否调用 `LoadSkill`。程序启动时扫描全局及项目的 `.codetrail/skills/<名称>/SKILL.md`，项目同名技能优先。新增技能后用 `/skills reload` 刷新目录。加载正文不会自动执行指南中的命令，后续操作沿用已有工具权限。
+
+查看目录不请求模型，实际任务会请求模型。详细流程、编写示例和离线验证方法见 [Skill 接入与实现](docs/Skill接入与实现.md)。
 
 ## MCP 工具接入
 
@@ -222,6 +244,7 @@ src/codetrail/
 ├── mcp_config.py        # MCP 配置校验与环境变量引用
 ├── mcp_client.py        # MCP 连接、工具发现与 BaseTool 适配
 ├── mcp_demo.py          # 可通过 stdio 或 HTTP 运行的示例 MCP 服务
+├── skills.py            # 全局和项目技能目录、元数据校验及正文加载
 ├── agent.py             # 主循环、消息历史、工具调度
 ├── history.py           # 完整交互裁剪与工具消息配对检查
 ├── compaction.py        # 摘要提示词、历史摘要注入与本地预算估算

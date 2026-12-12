@@ -1,6 +1,8 @@
 """摘要提示词与本地预算估算；不依赖服务商的 Token 计数接口。"""
 
 import json
+from collections.abc import Callable
+from copy import deepcopy
 from typing import Any
 
 SUMMARY_PROMPT = """You summarize conversation records for a coding agent.
@@ -50,6 +52,69 @@ def estimate_context(
         ensure_ascii=False, separators=(",", ":"),
     )
     return (len(payload.encode("utf-8")) + 2) // 3 + 16 * len(messages) + output_tokens
+
+
+_OMISSION = "\n[... tool output omitted to fit context; request a narrower range if needed ...]\n"
+_MIN_EDGE = 128
+
+
+def fit_tool_results(
+    messages: list[dict[str, Any]], budget: int, estimate: Callable[[list[dict]], int],
+) -> list[dict[str, Any]] | None:
+    """把已校验的消息放入请求预算。只在请求副本中缩短过长的工具结果。
+
+    保留每段输出的开头和结尾，并明确标出省略处。用户答复和 Skill 指令必须完整。
+    estimate 按实际请求格式计数，包括摘要请求中 JSON 嵌套产生的额外开销。
+    原消息能放下时原样返回，连最小预览也放不下时返回 None。
+    """
+    if estimate(messages) <= budget:
+        return messages
+
+    view = deepcopy(messages)
+    targets = []
+    protected = set()
+    for message in view:
+        blocks = message["content"]
+        if not isinstance(blocks, list):
+            continue
+        if message["role"] == "assistant":
+            # ID 仅在当前工具批次内唯一，不能跨轮次沿用保护名单。
+            protected = {
+                block["id"] for block in blocks
+                if block.get("type") == "tool_use" and block.get("name") in {"AskUser", "LoadSkill"}
+            }
+            continue
+        for block in blocks:
+            if block.get("type") != "tool_result" or block["tool_use_id"] in protected:
+                continue
+            text = block.get("content")
+            if isinstance(text, str) and len(text) > 2 * _MIN_EDGE + len(_OMISSION):
+                targets.append((block, text))
+    if not targets:
+        return None
+
+    def preview(edge: int) -> None:
+        for block, text in targets:
+            block["content"] = (
+                text if len(text) <= 2 * edge + len(_OMISSION)
+                else text[:edge] + _OMISSION + text[-edge:]
+            )
+
+    # 多个大结果共用一个上限，短结果保持原样。二分查找能放下的最长预览。
+    low = _MIN_EDGE
+    high = max(len(text) for _, text in targets) // 2
+    preview(low)
+    if estimate(view) > budget:
+        return None
+    while low < high:
+        mid = (low + high + 1) // 2
+        preview(mid)
+        if estimate(view) <= budget:
+            low = mid
+        else:
+            high = mid - 1
+    preview(low)
+    return view
 
 
 def summary_messages(previous: str, older: list[dict[str, Any]]) -> list[dict[str, Any]]:

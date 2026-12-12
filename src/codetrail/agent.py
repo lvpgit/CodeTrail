@@ -22,18 +22,21 @@ from codetrail.compaction import (
     SUMMARY_PROMPT,
     ContextBudgetError,
     estimate_context,
+    fit_tool_results,
     summary_messages,
     with_summary,
 )
 from codetrail.config import Settings
-from codetrail.history import compact_messages
+from codetrail.history import compact_messages, retention_starts
 from codetrail.prompts import build_system_prompt, tools_to_api_schema
 from codetrail.session_state import USAGE_KEYS, SessionState
+from codetrail.skills import SkillCatalog
 from codetrail.tools import (
     SubAgentTool,
     ToolRegistry,
     ToolResult,
 )
+from codetrail.tools.skill_tool import LoadSkillTool
 
 logger = logging.getLogger("codetrail")
 
@@ -140,6 +143,7 @@ class Agent:
     ) -> None:
         self.settings = settings
         self.registry = registry
+        self.skills = SkillCatalog(settings.working_dir)
         self.callbacks = callbacks or AgentCallbacks()
         self.client = APIClient(settings)
         self.messages: list[dict[str, Any]] = []
@@ -176,6 +180,22 @@ class Agent:
     # 公共接口
     # ------------------------------------------------------------------
 
+    def reload_skills(self) -> None:
+        """启动或用户刷新时更新目录。没有可用技能时不占用模型的工具列表。"""
+        self.skills.reload()
+        if self.skills.entries:
+            self.registry.register(LoadSkillTool(self.skills))
+        elif isinstance(self.registry.get("LoadSkill"), LoadSkillTool):
+            self.registry.unregister("LoadSkill")
+
+    def _system_prompt(self) -> str:
+        """主请求和手动摘要的预算估算都需要计入同一份技能目录。"""
+        return build_system_prompt(
+            self.settings,
+            tool_names=self.registry.tool_names,
+            skills=list(self.skills.entries.values()),
+        )
+
     async def run(self, user_input: str) -> str:
         """执行用户的一次请求，把过程中产生的消息留在 Agent 中，并返回最后的回答文本。
 
@@ -188,18 +208,15 @@ class Agent:
         """
         self.messages.append(make_user_message(user_input))
 
-        base_system = build_system_prompt(
-            self.settings,
-            tool_names=self.registry.tool_names,
-        )
+        base_system = self._system_prompt()
         tool_schemas = tools_to_api_schema(self.registry.all_tools)
 
         final_text = ""
         turns = 0
 
         while turns < self.settings.max_turns:
-            # 检查预算，并将基础提示词与当前 摘要组合
-            system_prompt = await self._prepare_context(base_system, tool_schemas)
+            # 请求可能使用工具输出预览，后续回复仍追加到原始消息列表。
+            system_prompt, request_messages = await self._prepare_context(base_system, tool_schemas)
             turns += 1
             self._turn_count += 1
 
@@ -207,7 +224,7 @@ class Agent:
             response: AssistantResponse | None = None
 
             async for event in self.client.stream_message(
-                messages=self.messages,
+                messages=request_messages,
                 system=system_prompt,
                 tools=tool_schemas if tool_schemas else None,
             ):
@@ -281,8 +298,8 @@ class Agent:
         elif event.type == "thinking" and self.callbacks.on_thinking:
             self.callbacks.on_thinking(event.data)
         elif event.type == "tool_use_start" and self.callbacks.on_tool_start:
-            # Task 的展示推迟到 _run_single_tool 完成权限判断后。
-            if event.data != "Task":
+            # 这两个工具等参数收齐后再展示，避免先显示一个空任务或空技能名。
+            if event.data not in ("Task", "LoadSkill"):
                 self.callbacks.on_tool_start(event.data, {})
 
     # ------------------------------------------------------------------
@@ -440,35 +457,52 @@ class Agent:
         self.client.usage = usage
         self.context_summary = checked.context_summary
 
-    async def _prepare_context(self, system: str, tools: list[dict]) -> str:
-        """准备下一次主模型请求的系统提示词，并确保估算总量不超过配置预算。
-
-        把基础提示词 system 与已有摘要组合，再计算消息、工具和输出预留的总量。
-        未超预算时直接返回组合后的提示词；超限且允许自动摘要时，尝试摘要一次。
-        无法压缩到预算内时抛出 ContextBudgetError，阻止后续主模型请求。
-        摘要成功会更新 messages 和 context_summary，但这里不保存数据库。
-        """
+    async def _prepare_context(
+        self, system: str, tools: list[dict],
+    ) -> tuple[str, list[dict[str, Any]]]:
+        """为下一次主请求准备系统提示词和消息，必要时摘要旧交互或预览工具输出。"""
         self.settings.validate_context_settings()
         combined = with_summary(system, self.context_summary)
-        estimate = estimate_context(self.messages, combined, tools, self.settings.max_tokens)
-        if estimate <= self.settings.context_budget:
-            return combined
+        budget = self.settings.context_budget
+        output = self.settings.max_tokens
+
+        def size(messages: list[dict]) -> int:
+            return estimate_context(messages, combined, tools, output)
+
+        estimate = size(self.messages)
+        if estimate <= budget:
+            return combined, self.messages
         if not self.settings.auto_compact:
             raise ContextBudgetError(
-                f"Estimated context {estimate} exceeds budget {self.settings.context_budget}; "
+                f"Estimated context {estimate} exceeds budget {budget}; "
                 "use /compact or increase context_budget."
             )
+        starts = retention_starts(self.messages, self.settings.compact_keep_recent)
+        # 从第 0 条开始会保留全部消息，超预算时至少需要摘要一次旧交互。
+        starts = [start for start in starts if start > 0]
+        # 当前交互无法再按用户输入切分。若仅靠预览就够用，免去一次摘要请求。
+        if not starts or size(self.messages[starts[-1]:]) > budget:
+            preview = fit_tool_results(self.messages, budget, size)
+            if preview is not None:
+                self._report_preview("main", estimate, size(preview))
+                return combined, preview
+        if not starts:
+            raise ContextBudgetError(
+                f"Estimated context {estimate} exceeds context_budget={budget}. "
+                f"System, summary, tools and output reserve use about {size([])}. "
+                "Tool previews cannot free enough space. "
+                "No older interaction to summarize. Reduce input or increase context_budget."
+            )
+        request = await self._summarize_history(starts, system, tools, require_budget=True)
+        return with_summary(system, self.context_summary), request
+
+    def _report_preview(self, target: str, before: int, after: int) -> None:
+        """告知用户哪些请求使用了节选，不打印工具正文。"""
         if self.callbacks.on_compaction:
             self.callbacks.on_compaction(
-                f"Estimated context {estimate}: automatically summarizing…"
+                f"Long tool output shortened for the {target} request "
+                f"(head and tail only, estimated {before} → {after})."
             )
-        changed = await self.summarize_history(system=system, tools=tools, require_budget=True)
-        if not changed:
-            raise ContextBudgetError(
-                "Context exceeds budget but there are no older complete interactions to summarize. "
-                "Increase context_budget, reduce the input, or start a new session."
-            )
-        return with_summary(system, self.context_summary)
 
     async def summarize_history(
         self, keep_recent: int | None = None, *, system: str | None = None,
@@ -488,30 +522,59 @@ class Agent:
         self.settings.validate_context_settings()
         if keep_recent is None:
             keep_recent = self.settings.compact_keep_recent
-        retained = compact_messages(self.messages, keep_recent)
-        removed = len(self.messages) - len(retained)
-        if not removed:
+        starts = retention_starts(self.messages, keep_recent)
+        if not starts or starts[0] == 0:
             return False
         if system is None:
-            system = build_system_prompt(self.settings, tool_names=self.registry.tool_names)
+            system = self._system_prompt()
         if tools is None:
             tools = tools_to_api_schema(self.registry.all_tools)
+        await self._summarize_history(starts, system, tools, require_budget=require_budget)
+        return True
+
+    async def _summarize_history(
+        self, starts: list[int], system: str, tools: list[dict], *, require_budget: bool,
+    ) -> list[dict[str, Any]]:
+        """对旧交互做一次摘要。校验通过后更新历史，返回可发送的近期消息。"""
         budget = self.settings.context_budget
-        if require_budget and estimate_context(
-            retained, system, tools, self.settings.max_tokens,
-        ) > budget:
-            raise ContextBudgetError(
-                "The retained recent interactions exceed context_budget; cannot split tool chains. "
-                "Reduce compact_keep_recent or increase context_budget."
+        output = self.settings.max_tokens
+        removed = starts[0]
+        if require_budget:
+            # 先用已有摘要估算新摘要的占用量，生成后再按实际长度校验。
+            combined = with_summary(system, self.context_summary)
+            for removed in starts:
+                if estimate_context(self.messages[removed:], combined, tools, output) <= budget:
+                    break
+            else:
+                # 连当前交互都过大时，先确认去掉历史后有机会放下，避免无效摘要请求。
+                if fit_tool_results(
+                    self.messages[removed:], budget,
+                    lambda items: estimate_context(items, system, tools, output),
+                ) is None:
+                    raise ContextBudgetError(
+                        f"Current interaction exceeds context_budget={budget} even with tool "
+                        "previews and no history. Reduce input or increase context_budget."
+                    )
+        retained = self.messages[removed:]
+
+        def source_size(items: list[dict]) -> int:
+            return estimate_context(
+                summary_messages(self.context_summary, items), SUMMARY_PROMPT, None,
+                self.settings.summary_max_tokens,
             )
-        source = summary_messages(self.context_summary, self.messages[:removed])
-        source_estimate = estimate_context(
-            source, SUMMARY_PROMPT, None, self.settings.summary_max_tokens,
-        )
-        if source_estimate > budget:
+
+        older = self.messages[:removed]
+        material = fit_tool_results(older, budget, source_size)
+        if material is None:
             raise ContextBudgetError(
-                "Summary source exceeds context_budget; increase the budget before summarizing."
+                f"Summary source exceeds context_budget={budget} even with tool previews; "
+                "increase the budget before summarizing."
             )
+        if material is not older:
+            self._report_preview("summary", source_size(older), source_size(material))
+        if require_budget and self.callbacks.on_compaction:
+            self.callbacks.on_compaction(f"Automatically summarizing {removed} older messages…")
+        source = summary_messages(self.context_summary, material)
         response = None
         async for event in self.client.stream_message(
             messages=source, system=SUMMARY_PROMPT, tools=None,
@@ -542,7 +605,7 @@ class Agent:
         if response.tool_uses or response.stop_reason == "tool_use":
             raise ContextBudgetError(
                 f"Summary requested tools even though none were provided ({details}). "
-                "No tools were executed. Check that the provider/model supports text-only summaries."
+                "No tools were executed. Check that the model supports text-only summaries."
             )
         if response.stop_reason != "end_turn":
             raise ContextBudgetError(
@@ -564,8 +627,18 @@ class Agent:
         )
         if after >= before:
             raise ContextBudgetError("Summary did not reduce estimated context; context unchanged.")
+        request = retained
         if require_budget and after > budget:
-            raise ContextBudgetError("Summarized context still exceeds budget; context unchanged.")
+            combined = with_summary(system, summary)
+            request = fit_tool_results(
+                retained, budget, lambda items: estimate_context(items, combined, tools, output),
+            )
+            if request is None:
+                raise ContextBudgetError(
+                    f"Summarized context still exceeds budget ({after} > {budget}). "
+                    "Context unchanged. Reduce input or increase context_budget."
+                )
+            self._report_preview("main", after, estimate_context(request, combined, tools, output))
         self.context_summary = summary
         self.messages = retained
         if self.callbacks.on_compaction:
@@ -573,7 +646,7 @@ class Agent:
                 f"Context summarized: {removed} older messages, "
                 f"estimated budget {before} → {after}."
             )
-        return True
+        return request
 
     def compact_history(self, keep_recent: int = 6) -> None:
         """直接移除较早消息，只保留近期完整交互，不为被移除内容生成摘要。

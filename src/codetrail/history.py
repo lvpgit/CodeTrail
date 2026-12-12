@@ -15,19 +15,21 @@ def compact_messages(
     先检查全部历史中的工具配对，错误时抛出 ValueError；不会丢掉坏消息来绕过检查。
     不修改原列表或消息内容，也不生成摘要；返回列表中的消息对象仍与原列表共享。
     """
+    starts = retention_starts(messages, keep_recent)
+    return messages[starts[0]:] if starts else []
+
+
+def retention_starts(messages: list[dict[str, Any]], keep_recent: int) -> list[int]:
+    """返回满足保留条数目标的交互起点，按保留内容从多到少排列。
+
+    第一个起点用于普通裁剪。自动摘要若仍超预算，可以依次尝试更晚的起点。
+    最后一项始终保留整个最新交互，即使它超过条数目标。
+    """
     if isinstance(keep_recent, bool) or not isinstance(keep_recent, int) or keep_recent <= 0:
         raise ValueError("keep_recent must be a positive integer")
 
     starts = validate_history(messages)
-    if not messages:
-        return []
-    # 总是保留最新交互，再尝试向前纳入目标条数内的完整交互。
-    start = starts[-1]
-    for candidate in reversed(starts[:-1]):
-        if len(messages) - candidate > keep_recent:
-            break
-        start = candidate
-    return messages[start:]  # 保留最近完整用户交互，不破坏工具调用与结果的配对关系。
+    return [start for start in starts if len(messages) - start <= keep_recent] or starts[-1:]
 
 
 def validate_history(messages: list[dict[str, Any]]) -> list[int]:

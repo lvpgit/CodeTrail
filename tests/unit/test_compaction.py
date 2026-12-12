@@ -18,6 +18,7 @@ from codetrail.compaction import (
 )
 from codetrail.history import compact_messages, validate_history
 from codetrail.prompts import tools_to_api_schema
+from codetrail.tools import ToolResult
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 from tests.unit.test_history_compaction import text_reply, tool_call, tool_results
 
@@ -218,6 +219,126 @@ async def test_auto_rechecks_after_tool_result_without_splitting_current_task(ag
     assert final_messages[-1]["content"][0]["tool_use_id"] == "call"
     validate_history(final_messages)
     execute.assert_awaited_once()
+
+
+@pytest.mark.parametrize("keep", [4, 12])
+async def test_auto_moves_whole_interactions_into_summary_when_retention_is_too_large(agent, keep):
+    # 4 条的保留目标会留下一个很长的旧问答，12 条则原本没有可压缩的消息。
+    agent.settings.compact_keep_recent = keep
+    agent.settings.context_budget = 2000
+    agent.messages = [
+        make_user_message("first"), text_reply(),
+        make_user_message("older"), text_reply("x" * 3500),
+        make_user_message("continue"),
+    ]
+    original = deepcopy(agent.messages)
+    system, request = await agent._prepare_context("system", [])
+    assert agent.messages == request == original[-1:]
+    source = json.loads(agent.client.requests[0]["messages"][0]["content"])
+    assert source["older_messages"] == original[:-1]
+    assert estimate_context(request, system, [], 1024) <= 2000
+    assert agent.client.call_count == 1
+
+
+async def test_long_tool_output_across_turns_preserves_snapshot_and_fits_both_requests(agent):
+    agent.settings.compact_keep_recent = 4
+    agent.settings.context_budget = 2100
+    agent.messages = []
+    notices = []
+    agent.callbacks = AgentCallbacks(on_compaction=notices.append)
+    output = "BEGIN" + '中文"\\\n' * 4000 + "END"
+    execute = AsyncMock(return_value=ToolResult(output=output))
+    agent.registry.get("Echo").execute = execute
+    agent.client = MockAPIClient([
+        make_tool_use_response("Echo", "call", {"message": "short query"}),
+        make_text_response("done"),
+        make_text_response("Summary of earlier output."),
+        make_text_response("continued"),
+    ])
+    assert await agent.run("search") == "done"
+    snapshot = agent.export_state()
+    assert snapshot.messages[2]["content"][0]["content"] == output
+    assert agent.client.call_count == 2
+    assert "main request" in notices[0]
+
+    # 重启后，刚才的工具输出成为旧交互。摘要请求要按嵌套 JSON 的真实大小检查。
+    agent.restore_state(snapshot)
+    assert await agent.run("continue") == "continued"
+    assert snapshot.messages[2]["content"][0]["content"] == output
+    main, summary = agent.client.requests[1:3]
+    assert summary["tools"] is None
+    assert any("summary request" in message for message in notices)
+    older = json.loads(summary["messages"][0]["content"])["older_messages"]
+    for messages in (main["messages"], older):
+        validate_history(messages)
+        assert messages[:2] == snapshot.messages[:2]
+        result = messages[2]["content"][0]
+        assert result["tool_use_id"] == "call"
+        assert result["content"].startswith("BEGIN")
+        assert result["content"].endswith("END")
+        assert "tool output omitted" in result["content"]
+    for req in agent.client.requests:
+        assert estimate_context(
+            req["messages"], req["system"], req["tools"], req["max_tokens"] or 1024,
+        ) <= 2100
+    assert agent.context_summary == "Summary of earlier output."
+    execute.assert_awaited_once()
+
+
+async def test_preview_after_summary_preserves_parallel_calls_and_error_flags(agent):
+    agent.settings.context_budget = 2000
+    results = tool_results("a", "b", "c")
+    for block in results["content"][:2]:
+        block.update(content="log" * 4000, is_error=True)
+    agent.messages = [
+        make_user_message("old" * 1200), text_reply(),
+        make_user_message("current"), tool_call("a", "b", "c"), results,
+    ]
+    original = deepcopy(agent.messages)
+    system, request = await agent._prepare_context("system", [])
+    assert agent.client.call_count == 1
+    assert agent.messages == original[2:]
+    assert estimate_context(request, system, [], 1024) <= 2000
+    validate_history(request)
+    blocks = request[-1]["content"]
+    assert blocks[-1] == results["content"][-1]
+    assert all(b["is_error"] and "tool output omitted" in b["content"] for b in blocks[:2])
+
+
+async def test_multiple_tool_rounds_with_four_message_target_and_previous_history(agent):
+    agent.settings.compact_keep_recent = 4
+    agent.settings.context_budget = 32000
+    agent.settings.max_tokens = agent.settings.summary_max_tokens = 8192
+    agent.context_summary = "previous notes"
+    agent.messages = [make_user_message("old"), text_reply(), make_user_message("search")]
+    tools = [{"name": "Search", "description": "schema" * 1000}]
+    for tool_id in ("first", "second", "third"):
+        result = tool_results(tool_id)
+        result["content"][0]["content"] = "多轮工具返回" * 4500
+        agent.messages.extend([tool_call(tool_id), result])
+        original = deepcopy(agent.messages)
+        system, request = await agent._prepare_context("system", tools)
+        assert estimate_context(original[2:], system, tools, 8192) > 32000
+        assert estimate_context(request, system, tools, 8192) <= 32000
+        assert validate_history(request) == [0, 2]
+        assert request[-1]["content"][0]["tool_use_id"] == tool_id
+        assert agent.messages == original
+        assert agent.context_summary == "previous notes"
+    assert agent.client.call_count == 0
+
+
+@pytest.mark.parametrize("name", ["AskUser", "LoadSkill"])
+async def test_preview_never_shortens_human_answers_or_instructions(agent, name):
+    agent.settings.context_budget = 1800
+    call, result = tool_call("a"), tool_results("a")
+    call["content"][0]["name"] = name
+    result["content"][0]["content"] = "important" * 3000
+    agent.messages = [make_user_message("current"), call, result]
+    original = deepcopy(agent.messages)
+    with pytest.raises(ContextBudgetError, match="context_budget=1800"):
+        await agent._prepare_context("system", [])
+    assert agent.client.call_count == 0
+    assert agent.messages == original
 
 
 async def test_under_budget_makes_only_main_request(agent):

@@ -179,6 +179,9 @@ async def test_interrupted_tool_turn_does_not_overwrite_last_snapshot(make_repl,
     await repl.run()
     assert repl._session_incomplete
     assert repl.session_store.load("existing", settings.working_dir) == saved
+    warning = " ".join(repl.console.file.getvalue().split())
+    assert "/exit and restart" in warning
+    assert "/clear also erases" in warning
 
 
 def test_corrupt_latest_is_reported_without_silent_fallback(make_repl, settings):
@@ -418,3 +421,56 @@ async def test_single_prompt_connects_and_closes_mcp(settings, monkeypatch):
     monkeypatch.setattr("codetrail.agent.APIClient", lambda settings: model)
     assert await run_single_prompt(settings, "look it up") == "done"
     assert client.closed and client.calls == [("lookup", {})]
+
+
+async def test_skill_commands_and_reload_do_not_start_a_conversation(make_repl, settings):
+    repl = make_repl()
+    client = MockAPIClient([])
+    repl.agent.client = client
+    assert "LoadSkill" not in repl.registry
+    path = settings.working_dir / ".codetrail/skills/review/SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("---\nname: review\ndescription: Inspect code\n---\nSteps", encoding="utf-8")
+    repl._get_input = AsyncMock(side_effect=[
+        "/skills", "/skills reload", "/skills", "/skill", "/skill missing", None,
+    ])
+    await repl.run()
+    output = repl.console.file.getvalue()
+    assert "No skills found" in output and "review [project]" in output
+    assert "Usage: /skill" in output and "Unknown skill" in output
+    assert "LoadSkill" in repl.registry and client.call_count == 0
+    assert not repl.agent.messages and repl.session_store.latest(settings.working_dir) is None
+    path.unlink()
+    repl._handle_command("/skills reload")
+    assert "LoadSkill" not in repl.registry
+
+
+@pytest.mark.parametrize("mode", ["auto", "manual", "manual_with_task"])
+async def test_skill_history_survives_restart_without_reloading_files(make_repl, settings, mode):
+    path = settings.working_dir / ".codetrail/skills/review/SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "---\nname: review\ndescription: Inspect code\n---\nOriginal guide", encoding="utf-8",
+    )
+    repl = make_repl()
+    responses = [make_text_response("Reviewed")]
+    prompt = "/skill review"
+    if mode == "auto":
+        prompt = "Please review the changes"
+        responses.insert(0, make_tool_use_response("LoadSkill", "skill-id", {"name": "review"}))
+    elif mode == "manual_with_task":
+        prompt += " inspect this specific file"
+    client = MockAPIClient(responses)
+    repl.agent.client = client
+    repl._get_input = AsyncMock(side_effect=[prompt, None])
+    await repl.run()
+    assert client.call_count == (2 if mode == "auto" else 1)
+    assert prompt in client.requests[0]["messages"][0]["content"]
+    assert "Original guide" in str(client.last_messages)
+    original = repl.agent.export_state()
+    path.unlink()
+    restarted = make_repl()
+    restarted.agent.client = MockAPIClient([])
+    restarted._initialize_session()
+    assert restarted.agent.export_state() == original
+    assert restarted.agent.client.call_count == 0 and "LoadSkill" not in restarted.registry

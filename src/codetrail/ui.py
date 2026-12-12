@@ -19,6 +19,7 @@ from prompt_toolkit.formatted_text import HTML
 from prompt_toolkit.history import FileHistory
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.rule import Rule
 from rich.table import Table
@@ -30,6 +31,7 @@ from codetrail.agent import Agent, AgentCallbacks
 from codetrail.config import Settings
 from codetrail.session_state import SessionState
 from codetrail.session_store import SessionRecord, SessionStore, SessionStoreError
+from codetrail.skills import SkillCatalog, SkillError
 from codetrail.tools import AskUserTool, ToolResult, create_tool_registry
 
 if TYPE_CHECKING:
@@ -92,6 +94,7 @@ _TOOL_STYLES: dict[str, str] = {
     "Glob":    "tool.read",
     "Grep":    "tool.read",
     "ListDir": "tool.read",
+    "LoadSkill": "tool.read",
     "Bash":    "tool.system",
     "Write":   "tool.write",
     "Edit":    "tool.write",
@@ -105,6 +108,7 @@ _TOOL_ICONS: dict[str, str] = {
     "Glob":    "🔍",
     "Grep":    "🔎",
     "ListDir": "📂",
+    "LoadSkill": "📖",
     "Bash":    "⚡",
     "Write":   "✏️ ",
     "Edit":    "🔧",
@@ -125,6 +129,8 @@ def _tool_icon(name: str) -> str:
 
 def _format_tool_summary(tool_name: str, input_data: dict[str, Any]) -> str:
     """根据 tool_name 和 input_data 生成便于阅读的单行调用摘要，通常不超过约 100 个字符。"""
+    if tool_name == "LoadSkill":
+        return escape(str(input_data.get("name", ""))[:64])
     if tool_name == "Bash":
         return input_data.get("command", "")[:100]
     if tool_name in ("Read", "Write", "Edit"):
@@ -138,6 +144,38 @@ def _format_tool_summary(tool_name: str, input_data: dict[str, Any]) -> str:
     if tool_name == "Task":
         return input_data.get("description", input_data.get("prompt", ""))[:80]
     return str(input_data)[:100]
+
+
+def _show_skills(console: Console, skills: SkillCatalog) -> None:
+    """列出当前生效的技能和来源，不读取正文，也不请求模型。"""
+    for info in skills.entries.values():
+        console.print(
+            f"{info.name} [{info.source}]  {info.description}", markup=False, highlight=False,
+        )
+    if not skills.entries:
+        console.print("No skills found. Add .codetrail/skills/<name>/SKILL.md.", style="info")
+    for warning in skills.warnings:
+        console.print(warning, style="warning", markup=False)
+
+
+def _show_skill_result(console: Console, result: ToolResult) -> None:
+    """终端只报告加载状态，避免把指南正文或其中的 Markdown 当作界面标记。"""
+    if result.is_error:
+        console.print(f"  ✗  {result.output}", style="tool.err", markup=False)
+    else:
+        console.print("  ✓  Skill instructions loaded.", style="tool.ok")
+
+
+def _expand_skill_command(command: str, skills: SkillCatalog) -> str:
+    """将用户指定的指南附在本次任务后，直接进入普通对话流程。"""
+    parts = command.split(maxsplit=2)
+    if len(parts) < 2:
+        raise SkillError("Usage: /skill <name> [task]")
+    guide = skills.load(parts[1])
+    return (
+        f"{command}\n\nUse the following skill for this task. "
+        "If the task is unclear, ask for the missing details.\n" + guide
+    )
 
 
 # ============================================================================
@@ -183,6 +221,7 @@ class REPL:
             on_sub_agent_tool_end=self._on_sub_agent_tool_end,
         )
         self.agent = Agent(settings, self.registry, self.callbacks)
+        self.agent.reload_skills()
 
         # 对话快照和输入历史都放在 ~/.codetrail。
         history_path = Path.home() / ".codetrail" / "history"
@@ -228,6 +267,10 @@ class REPL:
         通过线程池等待输入，分发斜杠命令，调用 Agent 并显示流文本和工具状态，同时处理 Ctrl+C 中断与 Ctrl+D/EOF。
         """
         self._print_welcome()
+        if self.agent.skills.warnings:
+            self.console.print(
+                "Some skills were skipped. See /skills for details.", style="warning",
+            )
         self._check_api_key()
         await self._run_config_wizard()
         self._initialize_session()
@@ -243,7 +286,14 @@ class REPL:
                     continue  # 空行：不执行操作
 
                 # ---- 分发斜杠命令 ----
-                if user_input.startswith("/"):
+                # /skill 是一条带任务的输入，先加载指南，再复用普通输入的保存和中断处理。
+                if user_input.split(maxsplit=1)[0].lower() == "/skill":
+                    try:
+                        user_input = _expand_skill_command(user_input, self.agent.skills)
+                    except SkillError as exc:
+                        self.console.print(str(exc), style="warning", markup=False)
+                        continue
+                elif user_input.startswith("/"):
                     should_exit = await self._dispatch_command(user_input)
                     if should_exit:
                         break
@@ -293,8 +343,9 @@ class REPL:
     def _report_unsaved_turn(self) -> None:
         """提醒用户本轮未保存，磁盘仍保留上次快照；这里只显示提示，不改变状态。"""
         self.console.print(
-            "This turn was not saved. The last saved snapshot is unchanged; "
-            "use /clear to discard the interrupted context.", style="warning",
+            "This turn was not saved. The last saved snapshot is unchanged. "
+            "Use /exit and restart in this directory to load the last saved session. "
+            "/clear also erases the current session's saved history.", style="warning",
         )
 
     def _show_session(self, record: SessionRecord) -> None:
@@ -545,6 +596,16 @@ class REPL:
         parts = cmd.strip().split(maxsplit=1)
         command = parts[0].lower()
 
+        if command == "/skills":
+            if len(parts) > 1:
+                if parts[1].lower() != "reload":
+                    self.console.print("Usage: /skills [reload]", style="warning", markup=False)
+                    return False
+                self.agent.reload_skills()
+                self.console.print("Skills reloaded.", style="info")
+            _show_skills(self.console, self.agent.skills)
+            return False
+
         if command == "/mcp":
             self._show_mcp_status()
             return False
@@ -620,6 +681,8 @@ class REPL:
             ("/compact",        "Summarize older context using the current model (API call)"),
             ("/usage",          "Display cumulative token usage statistics"),
             ("/mcp",            "Show MCP connection status and tool names"),
+            ("/skills [reload]", "List skills and sources, or rescan skill directories"),
+            ("/skill <name> [task]", "Run a task with a specific skill (API call)"),
             ("/config",         "View effective config  (from codetrail.json + env)"),
             ("/exit",           "Exit the application  (Ctrl+D also works)"),
         ]
@@ -916,7 +979,9 @@ class REPL:
 
     def _on_tool_end(self, tool_name: str, result: ToolResult) -> None:
         """显示 tool_name 的执行结果：成功时显示勾号和单行预览，失败时显示错误标记及消息。result 为 ToolResult。"""
-        if result.is_error:
+        if tool_name == "LoadSkill":
+            _show_skill_result(self.console, result)
+        elif result.is_error:
             # 显示错误的完整第一行。
             first_line = result.output.split("\n")[0][:200]
             self.console.print(f"  [tool.err]✗  {first_line}[/]")
@@ -1391,6 +1456,15 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
     作为 -p/--prompt 的后端，接收 settings，自动批准全部工具，将文本实时写到 stdout，并显示简短工具状态。
     """
     console = Console(theme=THEME)
+    command = prompt.strip().split(maxsplit=1)
+    if command and command[0].lower() == "/skills":
+        # 单次查看只需本地文件，跳过模型客户端、会话和 MCP 的初始化。
+        if len(command) > 1 and command[1].lower() != "reload":
+            raise SkillError("Usage: /skills [reload]")
+        skills = SkillCatalog(settings.working_dir)
+        skills.reload()
+        _show_skills(console, skills)
+        return ""
     registry = create_tool_registry()
 
     # 单次输入或 CI 模式下全部工具自动批准。
@@ -1410,7 +1484,9 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
 
     def on_tool_end(name: str, result: ToolResult) -> None:
         """打印单行工具完成状态。"""
-        if result.is_error:
+        if name == "LoadSkill":
+            _show_skill_result(console, result)
+        elif result.is_error:
             console.print(f"  [tool.err]✗  {result.output[:120]}[/]")
         else:
             preview = result.output[:80].replace("\n", " ")
@@ -1426,10 +1502,18 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
         on_text=on_text,
         on_tool_start=on_tool_start,
         on_tool_end=on_tool_end,
+        on_compaction=lambda message: console.print(
+            f"\n{message}", style="info", markup=False,
+        ),
         on_sub_agent_progress=on_sub_agent_progress,
     )
 
     agent = Agent(settings, registry, callbacks)
+    agent.reload_skills()
+    for warning in agent.skills.warnings:
+        console.print(warning, style="warning", markup=False)
+    if command and command[0].lower() == "/skill":
+        prompt = _expand_skill_command(prompt.strip(), agent.skills)
     from codetrail.mcp_client import MCPManager
     from codetrail.mcp_config import parse_mcp_servers
     async with MCPManager(
