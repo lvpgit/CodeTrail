@@ -43,6 +43,7 @@ _KNOWN_FIELDS: frozenset[str] = frozenset({
     "context_budget",
     "summary_max_tokens",
     "compact_keep_recent",
+    "mcp_servers",
 })
 
 
@@ -70,6 +71,7 @@ class CodeTrailConfig:
     context_budget: int | None = None
     summary_max_tokens: int | None = None
     compact_keep_recent: int | None = None
+    mcp_servers: dict | None = None
 
     # 内部字段：记录配置的保存或读取来源。
     _source_path: Path | None = field(default=None, repr=False, compare=False)
@@ -115,6 +117,7 @@ class CodeTrailConfig:
             context_budget = data.get("context_budget"),
             summary_max_tokens = data.get("summary_max_tokens"),
             compact_keep_recent = data.get("compact_keep_recent"),
+            mcp_servers = data.get("mcp_servers"),
             _source_path = source,
         )
 
@@ -168,6 +171,7 @@ class CodeTrailConfig:
         )
         for key in (
             "auto_compact", "context_budget", "summary_max_tokens", "compact_keep_recent",
+            "mcp_servers",
         ):
             local_value = getattr(local_cfg, key)
             setattr(merged, key, local_value if local_value is not None else getattr(global_cfg, key))
@@ -200,6 +204,12 @@ class CodeTrailConfig:
 
         应在读取环境变量之后、应用 CLI 参数之前调用；具体覆盖条件见各字段分支。
         """
+        if self.mcp_servers is not None:
+            from copy import deepcopy
+
+            from codetrail.mcp_config import parse_mcp_servers
+            parse_mcp_servers(self.mcp_servers)
+            settings.mcp_servers = deepcopy(self.mcp_servers)
         if self.api_key is not None and not settings.api_key:
             settings.api_key = self.api_key
         if self.auth_token is not None and not settings.auth_token:
@@ -277,7 +287,11 @@ def set_config_value(key: str, value: Any, global_: bool = False,
         cfg._source_path = path
 
     # 类型转换
-    if key in ("context_budget", "summary_max_tokens", "compact_keep_recent"):
+    if key == "mcp_servers":
+        from codetrail.mcp_config import parse_mcp_servers
+        value = json.loads(value) if isinstance(value, str) else value
+        parse_mcp_servers(value)
+    elif key in ("context_budget", "summary_max_tokens", "compact_keep_recent"):
         if isinstance(value, bool) or not isinstance(value, (int, str)):
             raise ValueError(f"{key} must be a positive integer")
         value = int(value)

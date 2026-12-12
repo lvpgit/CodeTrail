@@ -59,6 +59,8 @@ class Settings:
     summary_max_tokens: int = DEFAULT_SUMMARY_MAX_TOKENS
     # 保留近期完整交互的消息条数软目标，不是用户对话轮数。
     compact_keep_recent: int = 12
+    # MCP 只从 JSON 配置加载，连接在运行入口创建，不写入会话快照。
+    mcp_servers: dict = field(default_factory=dict)
 
     # 行为开关
     auto_approve: bool = False

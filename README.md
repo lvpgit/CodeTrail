@@ -10,6 +10,7 @@ CodeTrail 基于 [nanocode](https://github.com/nanocode-project/nanocode) 二次
 - 读取、写入、编辑和搜索文件，执行命令，向用户提问。
 - 并发调度只读工具，顺序执行其他工具；交互模式支持人工批准。
 - 将任务委托给独立消息上下文的子 Agent。
+- 连接 stdio / Streamable HTTP MCP 服务，将发现的工具接入主 Agent；用 `/mcp` 查看状态。
 - 显示累计 Token 用量，提供 `/help`、`/clear`、`/compact`、`/usage`、`/config`、`/exit`。
 - 按工作目录自动恢复最近保存的会话，通过 `/sessions`、`/resume <ID>`、`/new` 管理会话。
 
@@ -149,6 +150,44 @@ codetrail --help
 
 单次输入模式会自动批准工具调用。需要逐次人工审核时使用交互模式；交互模式的 `--auto` 选项同样会开启自动批准。
 
+## MCP 工具接入
+
+CodeTrail 现在可以作为 MCP 客户端，发现外部服务的工具并交给模型选择调用。支持 stdio 和 Streamable HTTP；依赖已声明在 `pyproject.toml`。详细实现及阅读顺序见 [MCP 接入与实现](docs/MCP接入与实现.md)。
+
+先使用项目内置的演示服务，从项目根目录运行：
+
+```powershell
+.\.venv\Scripts\python.exe -m codetrail --config mcp.stdio.example.json
+```
+
+此命令沿用环境变量和 `.env` 中的模型配置，并使用指定 JSON；不会额外合并默认项目或全局 JSON。若模型配置只在其他 JSON 文件中，请把示例的 `mcp_servers` 字段合入原配置，然后照常启动。不要覆盖原配置中的其他字段。
+
+程序自动启动本地 MCP 子进程。在交互界面输入 `/mcp` 查看连接和工具名，再输入“请使用 demo 的 add_numbers 工具计算 12 + 30”，批准后应得到 42。还可以请求 `lookup_topic` 查询 `sessions`、`compaction` 或 `mcp`。**连接、发现工具和示例工具自身不调用模型；普通对话仍会调用你配置的模型并可能产生费用。**
+
+HTTP 模式需要两个终端。第一个启动服务：
+
+```powershell
+.\.venv\Scripts\python.exe -m codetrail.mcp_demo --transport streamable-http --port 8000
+```
+
+第二个启动客户端：
+
+```powershell
+.\.venv\Scripts\python.exe -m codetrail --config mcp.http.example.json
+```
+
+示例仅监听本机，未实现认证。未来连接 Linux 上部署的服务时，在 HTTP 配置中填写该服务的 MCP URL；本次只验证了本机连接，没有部署远程服务。
+
+- `mcp_servers` 是“服务名 → 配置”的对象，服务名只能包含 1–24 个字母、数字、下划线或连字符。
+- stdio 的 `{python}` 表示当前 CodeTrail 使用的 Python；`args` 是参数数组；可选 `cwd` 相对 CodeTrail 工作目录解析。
+- HTTP 的 `headers_from_env` 从环境变量取请求头，例如 `{"Authorization": "MY_MCP_AUTH"}`；该变量应包含完整头值，例如 `Bearer ...`。stdio 用 `env_from_env` 将指定环境变量映射给子进程。
+- `enabled` 默认 `true`，`timeout` 默认 30 秒，用于连接发现、单次工具调用和关闭等待；关闭超时后还需取消并等待 SDK 清理。
+- 默认配置加载时，项目 `mcp_servers` 整体覆盖全局同名字段，`{}` 表示不接入任何 MCP 服务。修改配置后需要重启。
+- MCP 工具统一走非只读工具的审核及顺序执行流程。`--auto`、`-p` 和界面中的全部批准沿用现有自动批准行为；缺少审核回调且未开启自动批准时拒绝执行。启动已配置的 stdio 程序发生在工具审核之前，配置可信服务是使用前提。
+- 工具失败或超时返回错误结果，适配层不自动重试；模型仍可能提出新的工具调用。一个服务连接失败不阻止其他服务和内置工具使用。退出客户端关闭连接，stdio 进程交由 SDK 回收；独立运行的 HTTP 服务继续运行。
+
+当前接入的是 MCP Tools：文本和结构化结果转为现有 `ToolResult`，过长输出按已有规则截断；图片等内容只提示类型。尚未实现 Resources、Prompts、OAuth、断线重连或运行中刷新工具列表，默认子 Agent 也不开放 MCP 工具。人工批准不提供沙箱隔离。
+
 ## 配置文件与输入历史
 
 | 内容 | 路径 |
@@ -180,6 +219,9 @@ src/codetrail/
 ├── config.py            # 运行设置与环境变量
 ├── codetrail_config.py  # JSON 配置加载与保存
 ├── api_client.py        # Anthropic 流式接口
+├── mcp_config.py        # MCP 配置校验与环境变量引用
+├── mcp_client.py        # MCP 连接、工具发现与 BaseTool 适配
+├── mcp_demo.py          # 可通过 stdio 或 HTTP 运行的示例 MCP 服务
 ├── agent.py             # 主循环、消息历史、工具调度
 ├── history.py           # 完整交互裁剪与工具消息配对检查
 ├── compaction.py        # 摘要提示词、历史摘要注入与本地预算估算
@@ -201,6 +243,14 @@ src/codetrail/
 ```bash
 python -m pytest tests -q
 ```
+
+MCP 可离线验证，无需模型 API Key：
+
+```bash
+python -m pytest tests/unit/test_mcp.py tests/integration/test_mcp_transports.py tests/unit/test_session_ui.py -q
+```
+
+单元测试使用模拟 MCP 客户端和模型，验证配置、工具发现、批准与拒绝、失败和取消、两个程序入口及会话保存。集成测试启动真实本地 stdio 服务和随机端口 HTTP 服务，验证工具参数、结果、服务端错误、认证头，以及 JSON/SSE 响应和 HTTP 会话。测试不证明真实模型一定选择正确工具，也不代表已验证第三方平台兼容性。
 
 危险命令用例已模拟子进程创建，并断言没有启动操作，避免规则失效时真的执行危险字符串。同时修复了根路径 `/` 后使用单词边界导致 `rm -rf /` 漏拦截的问题。测试通过情况应以实际运行结果为准。
 

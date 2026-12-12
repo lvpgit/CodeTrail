@@ -341,6 +341,7 @@ class Agent:
 
         自动批准模式、只读工具和 SAFE_TOOLS 不询问用户；其他工具在配置了审核回调时，
         await 该回调等待批准。用户拒绝或工具不存在时直接返回错误结果，不执行工具。
+        MCP 工具在非自动批准模式下若缺少审核回调，也直接拒绝执行。
         返回的 tool_use_id 对应本次调用；结果稍后由 run() 加入消息历史。
         """
         tool = self.registry.get(tu.name)
@@ -373,6 +374,12 @@ class Agent:
                         "content": "Tool use denied by user.",
                         "is_error": True,
                     }
+            elif getattr(tool, "requires_explicit_approval", False):
+                return {
+                    "type": "tool_result", "tool_use_id": tu.id,
+                    "content": "MCP tool requires approval, but no permission handler is available.",
+                    "is_error": True,
+                }
 
         # ---- 通知界面工具开始 ----
         if self.callbacks.on_tool_start:

@@ -379,3 +379,42 @@ def test_history_empty_and_invalid_arguments(make_repl):
     assert "No conversation history yet" in repl.console.file.getvalue()
     assert repl._handle_command("/history unexpected") is False
     assert "Usage: /history [all]" in repl.console.file.getvalue()
+
+
+async def test_repl_mcp_tools_are_available_then_closed(make_repl, monkeypatch):
+    from codetrail.mcp_client import exposed_tool_name
+    from tests.unit.test_mcp import FakeClient, config
+
+    client = FakeClient()
+    monkeypatch.setattr("codetrail.mcp_client.Client", lambda *a, **k: client)
+    repl = make_repl()
+    repl.settings.mcp_servers = {"demo": config()}
+    name = exposed_tool_name("demo", "lookup")
+    repl.agent.client = MockAPIClient([
+        make_tool_use_response(name, "external-1", {}), make_text_response("done"),
+    ])
+    repl._get_input = AsyncMock(side_effect=["/mcp", "look it up", None])
+    await repl.run()
+    assert "demo [stdio]: connected" in repl.console.file.getvalue()
+    assert client.calls == [("lookup", {})]
+    assert client.closed
+    assert repl.registry.get(name) is None
+    saved = repl.session_store.load(repl.session_id, repl.settings.working_dir)
+    assert saved.state.messages[2]["content"][0]["tool_use_id"] == "external-1"
+
+
+async def test_single_prompt_connects_and_closes_mcp(settings, monkeypatch):
+    from codetrail.mcp_client import exposed_tool_name
+    from codetrail.ui import run_single_prompt
+    from tests.unit.test_mcp import FakeClient, config
+
+    client = FakeClient()
+    monkeypatch.setattr("codetrail.mcp_client.Client", lambda *a, **k: client)
+    settings.mcp_servers = {"demo": config()}
+    model = MockAPIClient([
+        make_tool_use_response(exposed_tool_name("demo", "lookup"), "external-1", {}),
+        make_text_response("done"),
+    ])
+    monkeypatch.setattr("codetrail.agent.APIClient", lambda settings: model)
+    assert await run_single_prompt(settings, "look it up") == "done"
+    assert client.closed and client.calls == [("lookup", {})]

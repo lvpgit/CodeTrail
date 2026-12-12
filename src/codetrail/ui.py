@@ -204,6 +204,25 @@ class REPL:
     # ------------------------------------------------------------------
 
     async def run(self) -> None:
+        """在交互期间保持 MCP 连接，正常退出或异常离开时都释放连接。"""
+        from codetrail.mcp_client import MCPManager
+        from codetrail.mcp_config import parse_mcp_servers
+
+        async with MCPManager(
+            parse_mcp_servers(self.settings.mcp_servers), self.registry, self.settings.working_dir,
+        ) as manager:
+            self.mcp_manager = manager
+            if manager.connections:
+                self._show_mcp_status()
+            await self._run_conversation()
+
+    def _show_mcp_status(self) -> None:
+        """展示 MCP 连接状态和模型可调用的工具名，不显示认证信息。"""
+        manager = getattr(self, "mcp_manager", None)
+        lines = manager.status_lines() if manager else ["MCP connections have not started."]
+        self.console.print("\n".join(lines), style="info", markup=False)
+
+    async def _run_conversation(self) -> None:
         """运行 REPL 直到用户退出。
 
         通过线程池等待输入，分发斜杠命令，调用 Agent 并显示流文本和工具状态，同时处理 Ctrl+C 中断与 Ctrl+D/EOF。
@@ -526,6 +545,10 @@ class REPL:
         parts = cmd.strip().split(maxsplit=1)
         command = parts[0].lower()
 
+        if command == "/mcp":
+            self._show_mcp_status()
+            return False
+
         if command in ("/exit", "/quit", "/q"):
             return True
 
@@ -596,6 +619,7 @@ class REPL:
             ("/clear",          "Clear and save the current session (including usage)"),
             ("/compact",        "Summarize older context using the current model (API call)"),
             ("/usage",          "Display cumulative token usage statistics"),
+            ("/mcp",            "Show MCP connection status and tool names"),
             ("/config",         "View effective config  (from codetrail.json + env)"),
             ("/exit",           "Exit the application  (Ctrl+D also works)"),
         ]
@@ -655,6 +679,10 @@ class REPL:
                 # 热更新：应用到运行中的配置。
                 cfg = CodeTrailConfig.from_file(path)
                 cfg.apply_to(self.settings)
+                if key == "mcp_servers":
+                    self.console.print(
+                        "Restart CodeTrail to apply MCP connection changes.", style="info",
+                    )
             except ValueError as exc:
                 self.console.print(f"[error]✗  {exc}[/]")
             return
@@ -1402,6 +1430,13 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
     )
 
     agent = Agent(settings, registry, callbacks)
-    result = await agent.run(prompt)
+    from codetrail.mcp_client import MCPManager
+    from codetrail.mcp_config import parse_mcp_servers
+    async with MCPManager(
+        parse_mcp_servers(settings.mcp_servers), registry, settings.working_dir,
+    ) as manager:
+        if manager.connections:
+            console.print("\n".join(manager.status_lines()), markup=False)
+        result = await agent.run(prompt)
     print()  # 流式输出后的末尾换行
     return result

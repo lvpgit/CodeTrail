@@ -1,0 +1,10 @@
+{
+  "mcp_servers": {
+    "demo": {
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "codetrail.mcp_demo"],
+      "timeout": 30
+    }
+  }
+}
