@@ -29,6 +29,8 @@ from rich.theme import Theme
 from codetrail import __version__
 from codetrail.agent import Agent, AgentCallbacks
 from codetrail.config import Settings
+from codetrail.memory_commands import describe, handle_memory_command
+from codetrail.memory_store import Memory, MemoryStore, MemoryStoreError
 from codetrail.session_state import SessionState
 from codetrail.session_store import SessionRecord, SessionStore, SessionStoreError
 from codetrail.skills import SkillCatalog, SkillError
@@ -95,6 +97,8 @@ _TOOL_STYLES: dict[str, str] = {
     "Grep":    "tool.read",
     "ListDir": "tool.read",
     "LoadSkill": "tool.read",
+    "SearchMemory": "tool.read",
+    "SaveMemory": "tool.write",
     "Bash":    "tool.system",
     "Write":   "tool.write",
     "Edit":    "tool.write",
@@ -109,6 +113,8 @@ _TOOL_ICONS: dict[str, str] = {
     "Grep":    "🔎",
     "ListDir": "📂",
     "LoadSkill": "📖",
+    "SearchMemory": "🔎",
+    "SaveMemory": "📝",
     "Bash":    "⚡",
     "Write":   "✏️ ",
     "Edit":    "🔧",
@@ -129,6 +135,8 @@ def _tool_icon(name: str) -> str:
 
 def _format_tool_summary(tool_name: str, input_data: dict[str, Any]) -> str:
     """根据 tool_name 和 input_data 生成便于阅读的单行调用摘要，通常不超过约 100 个字符。"""
+    if tool_name in ("SaveMemory", "SearchMemory"):
+        return "project memory"
     if tool_name == "LoadSkill":
         return escape(str(input_data.get("name", ""))[:64])
     if tool_name == "Bash":
@@ -156,6 +164,15 @@ def _show_skills(console: Console, skills: SkillCatalog) -> None:
         console.print("No skills found. Add .codetrail/skills/<name>/SKILL.md.", style="info")
     for warning in skills.warnings:
         console.print(warning, style="warning", markup=False)
+
+
+def _show_memory_result(console: Console, name: str, result: ToolResult) -> None:
+    """模型搜索只在终端显示状态，完整正文可通过本地命令查看。"""
+    if result.is_error:
+        console.print(f"  ✗  {result.output}", style="tool.err", markup=False)
+    else:
+        message = result.output if name == "SaveMemory" else "Project memory search complete."
+        console.print(f"  ✓  {message}", style="tool.ok", markup=False)
 
 
 def _show_skill_result(console: Console, result: ToolResult) -> None:
@@ -196,6 +213,10 @@ class REPL:
 
         # ---- 创建工具注册表 ----
         self.registry = create_tool_registry()
+        history_path = Path.home() / ".codetrail" / "history"
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        self.session_store = SessionStore(history_path.parent / "sessions.db")
+        self.memory_store = MemoryStore(self.session_store.path, settings.working_dir)
 
         # ---- 注入 AskUser 回调 ----
         # AskUser 允许 Agent 在循环中向用户提问。
@@ -212,6 +233,8 @@ class REPL:
             on_tool_end=self._on_tool_end,
             ask_permission=self._ask_permission,
             ask_user=self._ask_user_callback,
+            confirm_memory=self._confirm_memory,
+            on_memory_warning=lambda text: self.console.print(text, style="warning", markup=False),
             on_turn_complete=self._on_turn_complete,
             on_compaction=lambda message: self.console.print(
                 f"\n{message}", style="info", markup=False,
@@ -220,14 +243,11 @@ class REPL:
             on_sub_agent_tool_start=self._on_sub_agent_tool_start,
             on_sub_agent_tool_end=self._on_sub_agent_tool_end,
         )
-        self.agent = Agent(settings, self.registry, self.callbacks)
+        self.agent = Agent(
+            settings, self.registry, self.callbacks, memory_store=self.memory_store,
+        )
         self.agent.reload_skills()
 
-        # 对话快照和输入历史都放在 ~/.codetrail。
-        history_path = Path.home() / ".codetrail" / "history"
-        history_path.parent.mkdir(parents=True, exist_ok=True)
-        # ---- 对话快照：SQLite 保存 Agent 消息，供启动恢复和 /sessions 切换 ----
-        self.session_store = SessionStore(history_path.parent / "sessions.db")
         self.session_id = uuid.uuid4().hex
         self._session_revision = 0       # 上次成功保存的版本；下次写入时比对，版本不符则拒绝覆盖
         self._session_dirty = False      # 内存中的对话与上次快照不一致
@@ -287,6 +307,7 @@ class REPL:
 
                 # ---- 分发斜杠命令 ----
                 # /skill 是一条带任务的输入，先加载指南，再复用普通输入的保存和中断处理。
+                memory_query = user_input  # 只用用户输入检索，避免指南正文误触发召回。
                 if user_input.split(maxsplit=1)[0].lower() == "/skill":
                     try:
                         user_input = _expand_skill_command(user_input, self.agent.skills)
@@ -310,7 +331,7 @@ class REPL:
                 self._session_incomplete = True
                 try:
                     # agent运行过程中实时流式文本是通过ui这边的回调函数显示在终端的
-                    result = await self.agent.run(user_input)
+                    result = await self.agent.run(user_input, memory_query=memory_query)
                 except KeyboardInterrupt:
                     self.console.print("\n[warning]⚠  Interrupted.[/]")
                     self._report_unsaved_turn()
@@ -572,9 +593,18 @@ class REPL:
         """执行用户输入的斜杠命令，返回是否退出程序。
 
         /compact 需要等待模型摘要：成功后保存，失败则显示原因并保留上下文。
-        其他命令交给同步的 _handle_command()，只有退出命令返回 True。
+        /memory 可能需要等待用户批准，其他命令交给同步的 _handle_command()。
         """
-        if cmd.strip().split(maxsplit=1)[0].lower() != "/compact":
+        command = cmd.strip().split(maxsplit=1)[0].lower()
+        if command == "/memory":
+            try:
+                await handle_memory_command(
+                    cmd, self.memory_store, self.console, self._confirm_memory,
+                )
+            except MemoryStoreError as exc:
+                self.console.print(str(exc), style="warning", markup=False)
+            return False
+        if command != "/compact":
             return self._handle_command(cmd)
         self.console.print("Summarizing older context with the current model…", style="info")
         try:
@@ -681,6 +711,7 @@ class REPL:
             ("/compact",        "Summarize older context using the current model (API call)"),
             ("/usage",          "Display cumulative token usage statistics"),
             ("/mcp",            "Show MCP connection status and tool names"),
+            ("/memory [help]",  "List project memories or show search/add/update/delete syntax"),
             ("/skills [reload]", "List skills and sources, or rescan skill directories"),
             ("/skill <name> [task]", "Run a task with a specific skill (API call)"),
             ("/config",         "View effective config  (from codetrail.json + env)"),
@@ -821,10 +852,13 @@ class REPL:
                 "context_budget": "CODETRAIL_CONTEXT_BUDGET",
                 "summary_max_tokens": "CODETRAIL_SUMMARY_MAX_TOKENS",
                 "compact_keep_recent": "CODETRAIL_COMPACT_KEEP_RECENT",
+                "memory_top_k": "CODETRAIL_MEMORY_TOP_K",
+                "memory_max_tokens": "CODETRAIL_MEMORY_MAX_TOKENS",
             }
             # 摘要配置沿用数值配置的合并规则：本地 JSON > 全局 JSON > 环境变量。
             if field in (
                 "auto_compact", "context_budget", "summary_max_tokens", "compact_keep_recent",
+                "memory_top_k", "memory_max_tokens",
             ):
                 if local_val is not None:
                     return f"local:{local_path.name}"
@@ -879,6 +913,11 @@ class REPL:
             (
                 "compact_keep_recent", str(s.compact_keep_recent),
                 local_cfg.compact_keep_recent, "compact_keep_recent",
+            ),
+            ("memory_top_k", str(s.memory_top_k), local_cfg.memory_top_k, "memory_top_k"),
+            (
+                "memory_max_tokens", str(s.memory_max_tokens),
+                local_cfg.memory_max_tokens, "memory_max_tokens",
             ),
         ]
         for field_name, value, local_val, field_key in rows:
@@ -979,7 +1018,9 @@ class REPL:
 
     def _on_tool_end(self, tool_name: str, result: ToolResult) -> None:
         """显示 tool_name 的执行结果：成功时显示勾号和单行预览，失败时显示错误标记及消息。result 为 ToolResult。"""
-        if tool_name == "LoadSkill":
+        if tool_name in ("SaveMemory", "SearchMemory"):
+            _show_memory_result(self.console, tool_name, result)
+        elif tool_name == "LoadSkill":
             _show_skill_result(self.console, result)
         elif result.is_error:
             # 显示错误的完整第一行。
@@ -1238,6 +1279,27 @@ class REPL:
     # 权限与交互
     # ------------------------------------------------------------------
 
+    async def _confirm_memory(self, old: Memory | None, new: Memory | None) -> bool:
+        """记忆会跨会话使用，每次只接受明确的 y/yes，不复用工具自动批准。"""
+        action = "Delete" if new is None else ("Update" if old else "Add")
+        self.console.print(
+            f"\n{action} project memory in {self.memory_store.workspace}?",
+            style="warning", markup=False,
+        )
+        if old:
+            self.console.print("Before: " + describe(old), markup=False, highlight=False)
+        if new:
+            self.console.print("After:  " + describe(new), markup=False, highlight=False)
+            self.console.print(
+                "This note can be sent to the model in future sessions. Do not save secrets.",
+                style="muted",
+            )
+        try:
+            answer = await asyncio.to_thread(self.session.prompt, "  Confirm [y/N] > ")
+            return answer.strip().lower() in ("y", "yes")
+        except (EOFError, KeyboardInterrupt):
+            return False
+
     async def _ask_permission(
         self, tool_name: str, summary: str, input_data: dict[str, Any]
     ) -> bool:
@@ -1457,6 +1519,10 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
     """
     console = Console(theme=THEME)
     command = prompt.strip().split(maxsplit=1)
+    memory_store = MemoryStore(Path.home() / ".codetrail" / "sessions.db", settings.working_dir)
+    if command and command[0].lower() == "/memory":
+        await handle_memory_command(prompt, memory_store, console)
+        return ""
     if command and command[0].lower() == "/skills":
         # 单次查看只需本地文件，跳过模型客户端、会话和 MCP 的初始化。
         if len(command) > 1 and command[1].lower() != "reload":
@@ -1484,7 +1550,9 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
 
     def on_tool_end(name: str, result: ToolResult) -> None:
         """打印单行工具完成状态。"""
-        if name == "LoadSkill":
+        if name in ("SaveMemory", "SearchMemory"):
+            _show_memory_result(console, name, result)
+        elif name == "LoadSkill":
             _show_skill_result(console, result)
         elif result.is_error:
             console.print(f"  [tool.err]✗  {result.output[:120]}[/]")
@@ -1506,12 +1574,14 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
             f"\n{message}", style="info", markup=False,
         ),
         on_sub_agent_progress=on_sub_agent_progress,
+        on_memory_warning=lambda text: console.print(text, style="warning", markup=False),
     )
 
-    agent = Agent(settings, registry, callbacks)
+    agent = Agent(settings, registry, callbacks, memory_store=memory_store)
     agent.reload_skills()
     for warning in agent.skills.warnings:
         console.print(warning, style="warning", markup=False)
+    memory_query = prompt
     if command and command[0].lower() == "/skill":
         prompt = _expand_skill_command(prompt.strip(), agent.skills)
     from codetrail.mcp_client import MCPManager
@@ -1521,6 +1591,6 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
     ) as manager:
         if manager.connections:
             console.print("\n".join(manager.status_lines()), markup=False)
-        result = await agent.run(prompt)
+        result = await agent.run(prompt, memory_query=memory_query)
     print()  # 流式输出后的末尾换行
     return result

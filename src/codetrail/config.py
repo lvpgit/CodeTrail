@@ -59,6 +59,9 @@ class Settings:
     summary_max_tokens: int = DEFAULT_SUMMARY_MAX_TOKENS
     # 保留近期完整交互的消息条数软目标，不是用户对话轮数。
     compact_keep_recent: int = 12
+    # 常驻和关键词命中的记忆共享数量、估算 Token 两个上限。
+    memory_top_k: int = 5
+    memory_max_tokens: int = 1000
     # MCP 只从 JSON 配置加载，连接在运行入口创建，不写入会话快照。
     mcp_servers: dict = field(default_factory=dict)
 
@@ -129,6 +132,8 @@ class Settings:
                 "CODETRAIL_SUMMARY_MAX_TOKENS", str(DEFAULT_SUMMARY_MAX_TOKENS),
             )),
             compact_keep_recent=int(os.environ.get("CODETRAIL_COMPACT_KEEP_RECENT", "12")),
+            memory_top_k=int(os.environ.get("CODETRAIL_MEMORY_TOP_K", "5")),
+            memory_max_tokens=int(os.environ.get("CODETRAIL_MEMORY_MAX_TOKENS", "1000")),
         )
         settings.validate_context_settings()
         return settings
@@ -141,7 +146,10 @@ class Settings:
         """
         if not isinstance(self.auto_compact, bool):
             raise ValueError("auto_compact must be true or false")
-        for key in ("context_budget", "summary_max_tokens", "compact_keep_recent"):
+        for key in (
+            "context_budget", "summary_max_tokens", "compact_keep_recent",
+            "memory_top_k", "memory_max_tokens",
+        ):
             value = getattr(self, key)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{key} must be a positive integer")

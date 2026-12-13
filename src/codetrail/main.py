@@ -164,11 +164,12 @@ def cli(
     # ---- 按模式启动 ----
     if prompt:
         # 单次输入模式：执行后退出
+        from codetrail.memory_store import MemoryStoreError
         from codetrail.skills import SkillError
         from codetrail.ui import run_single_prompt
         try:
             asyncio.run(run_single_prompt(settings, prompt))
-        except SkillError as exc:
+        except (MemoryStoreError, SkillError) as exc:
             raise click.ClickException(str(exc)) from exc
     else:
         # 交互 REPL 模式

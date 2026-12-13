@@ -9,6 +9,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
+from uuid import uuid4
 
 from codetrail.api_client import (
     APIClient,
@@ -28,14 +29,19 @@ from codetrail.compaction import (
 )
 from codetrail.config import Settings
 from codetrail.history import compact_messages, retention_starts
-from codetrail.prompts import build_system_prompt, tools_to_api_schema
+from codetrail.memory_requests import name_proposal, requests_memory_write, unsaved_reply
+from codetrail.memory_retrieval import format_memories, retrieve
+from codetrail.memory_store import MemoryStore, MemoryStoreError
+from codetrail.prompts import MEMORY_PREFIX, build_system_prompt, tools_to_api_schema
 from codetrail.session_state import USAGE_KEYS, SessionState
+from codetrail.session_store import workspace_key
 from codetrail.skills import SkillCatalog
 from codetrail.tools import (
     SubAgentTool,
     ToolRegistry,
     ToolResult,
 )
+from codetrail.tools.memory_tool import ConfirmMemory, SaveMemoryTool, SearchMemoryTool
 from codetrail.tools.skill_tool import LoadSkillTool
 
 logger = logging.getLogger("codetrail")
@@ -123,6 +129,8 @@ class AgentCallbacks:
     # 子 Agent 完成内部工具执行时调用。
     # 签名：(tool_name: str, result: ToolResult) -> None。
     on_sub_agent_tool_end: Callable[[str, ToolResult], None] | None = None
+    confirm_memory: ConfirmMemory | None = None
+    on_memory_warning: Callable[[str], None] | None = None
 
 
 # ============================================================================
@@ -140,11 +148,20 @@ class Agent:
         settings: Settings,
         registry: ToolRegistry,
         callbacks: AgentCallbacks | None = None,
+        *,
+        memory_store: MemoryStore | None = None,
     ) -> None:
         self.settings = settings
         self.registry = registry
         self.skills = SkillCatalog(settings.working_dir)
         self.callbacks = callbacks or AgentCallbacks()
+        self.memory_store = memory_store
+        if memory_store is not None:
+            if memory_store.workspace != workspace_key(settings.working_dir):
+                raise ValueError("Memory store belongs to a different working directory.")
+            self.registry.register(SearchMemoryTool(memory_store, settings))
+            if self.callbacks.confirm_memory:
+                self.registry.register(SaveMemoryTool(memory_store, self.callbacks.confirm_memory))
         self.client = APIClient(settings)
         self.messages: list[dict[str, Any]] = []
         self.context_summary = ""
@@ -196,9 +213,35 @@ class Agent:
             skills=list(self.skills.entries.values()),
         )
 
-    async def run(self, user_input: str) -> str:
+    async def _recall_memories(self, query: str, system: str, tools: list[dict]) -> str:
+        """每次用户输入只查一次，读取失败时仍可继续普通对话。"""
+        if self.memory_store is None:
+            return system
+        try:
+            records = await asyncio.to_thread(self.memory_store.list_all)
+        except MemoryStoreError as exc:
+            if self.callbacks.on_memory_warning:
+                self.callbacks.on_memory_warning(f"Skipping project memories: {exc}")
+            return system
+        matches = retrieve(records, query, automatic=True)
+        if not matches:
+            return system
+        # 首次主请求能放下时只使用余量，避免仅因召回记忆而额外调用摘要模型。
+        combined = with_summary(system, self.context_summary)
+        used = estimate_context(self.messages, combined, tools, self.settings.max_tokens)
+        if used > self.settings.context_budget and self.settings.auto_compact:
+            # 历史本来就需压缩，先确保当前输入能放下，再由 _prepare_context 校验全部内容。
+            used = estimate_context(self.messages[-1:], combined, tools, self.settings.max_tokens)
+        remaining = self.settings.context_budget - used
+        return system + format_memories(
+            matches, limit=self.settings.memory_top_k,
+            budget=min(self.settings.memory_max_tokens, remaining), prefix=MEMORY_PREFIX,
+        )
+
+    async def run(self, user_input: str, *, memory_query: str | None = None) -> str:
         """执行用户的一次请求，把过程中产生的消息留在 Agent 中，并返回最后的回答文本。
 
+        memory_query 可传入展开 Skill 前的用户原话，默认直接使用 user_input 检索项目记忆。
         先追加 user_input，再循环请求模型；模型要求使用工具时执行工具、记录结果，
         然后继续请求。每次请求前检查预算，必要时摘要旧消息。实时输出通过回调交给 UI。
 
@@ -210,6 +253,11 @@ class Agent:
 
         base_system = self._system_prompt()
         tool_schemas = tools_to_api_schema(self.registry.all_tools)
+        query = user_input if memory_query is None else memory_query
+        base_system = await self._recall_memories(query, base_system, tool_schemas)
+        verify_memory = self.memory_store is not None and requests_memory_write(query)
+        # 只认这次用户输入之后的真实写入结果，旧会话里的成功记录不能用作凭据。
+        memory_writes: list[bool] = []
 
         final_text = ""
         turns = 0
@@ -228,13 +276,21 @@ class Agent:
                 system=system_prompt,
                 tools=tool_schemas if tool_schemas else None,
             ):
-                self._relay_stream_event(event)  # 将流事件转发给界面回调(agent执行过程中流式文本的展示)
+                # 明确要求记忆时，先核对结果再展示答复，避免提前打印“已经记住”。
+                if not (verify_memory and event.type == "text"):
+                    self._relay_stream_event(event)
                 if event.type == "done":
                     response = event.data
 
             if response is None:
                 final_text = "[Error: no response from API]"
                 break
+
+            if verify_memory and not response.has_tool_use and not response.tool_uses:
+                final_text = await self._verified_memory_reply(query, response, memory_writes)
+                response.content_blocks = [TextBlock(text=final_text)]
+                if self.callbacks.on_text:
+                    self.callbacks.on_text(final_text)
 
             # ---- 将 assistant 消息记入历史 ----
             self.messages.append(assistant_message_from_response(response))
@@ -247,6 +303,10 @@ class Agent:
             # ---- 执行模型请求的工具 ----
             tool_results = await self._execute_tools(response.tool_uses)
             self.messages.append(make_tool_result_message(tool_results))
+            for call, result in zip(response.tool_uses, tool_results, strict=True):
+                if call.name == "SaveMemory":
+                    memory_writes.append(not result["is_error"])
+                    verify_memory = True
 
         else:
             # ----------------------------------------------------------------
@@ -283,6 +343,48 @@ class Agent:
 
         return final_text
 
+    async def _verified_memory_reply(
+        self, query: str, response: AssistantResponse, writes: list[bool],
+    ) -> str:
+        """已有工具结果时绝不补写。模型漏调时，仅用明确的姓名陈述发起一次本地确认。"""
+        if writes:
+            if all(writes):
+                return response.text or "已保存到当前项目的长期记忆。"
+            if any(writes):
+                return f"本轮成功保存 {sum(writes)} 条记忆，部分未写入。可用 /memory 查看。"
+            return unsaved_reply(response.text, "本轮未写入长期记忆。写入被拒绝或执行失败。")
+
+        if not isinstance(self.registry.get("SaveMemory"), SaveMemoryTool):
+            return unsaved_reply(
+                response.text, "本轮未写入长期记忆。当前模式只读，请在交互模式下确认保存。",
+            )
+
+        proposal = name_proposal(query)
+        if proposal is None or response.stop_reason != "end_turn":
+            return unsaved_reply(
+                response.text,
+                "本轮未写入长期记忆，模型没有调用 SaveMemory。"
+                "请明确要保存的内容，或使用 /memory add <key> --pin <内容>。",
+            )
+
+        # 记录真正执行的本地调用并标注来源，保留工具 ID 配对，不再额外请求模型。
+        call = ToolUseBlock(id=f"local_{uuid4().hex}", name="SaveMemory", input=proposal)
+        origin = "模型未调用 SaveMemory，CodeTrail 根据本轮姓名请求发起本地确认。"
+        if self.callbacks.on_memory_warning:
+            self.callbacks.on_memory_warning(origin)
+        result = await self._run_single_tool(call)
+        self.messages.append({
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": origin},
+                {"type": "tool_use", "id": call.id, "name": call.name, "input": call.input},
+            ],
+        })
+        self.messages.append(make_tool_result_message([result]))
+        if result["is_error"]:
+            return "本轮未写入长期记忆。写入被拒绝或执行失败，原有记忆不变。"
+        return "已将姓名保存到当前项目的长期记忆。可用 /memory 查看。"
+
     # ------------------------------------------------------------------
     # 流式事件转发
     # ------------------------------------------------------------------
@@ -298,8 +400,8 @@ class Agent:
         elif event.type == "thinking" and self.callbacks.on_thinking:
             self.callbacks.on_thinking(event.data)
         elif event.type == "tool_use_start" and self.callbacks.on_tool_start:
-            # 这两个工具等参数收齐后再展示，避免先显示一个空任务或空技能名。
-            if event.data not in ("Task", "LoadSkill"):
+            # 这些工具等参数收齐后再展示，避免重复显示或缺少参数。
+            if event.data not in ("Task", "LoadSkill", "SaveMemory", "SearchMemory"):
                 self.callbacks.on_tool_start(event.data, {})
 
     # ------------------------------------------------------------------
@@ -377,6 +479,8 @@ class Agent:
             not self.settings.auto_approve
             and tu.name not in SAFE_TOOLS
             and not tool.is_read_only
+            # 保存记忆在工具内部校验并展示新旧值后单独确认，不受自动批准影响。
+            and not isinstance(tool, SaveMemoryTool)
         )
         # 人工审核工具调用
         if needs_permission:

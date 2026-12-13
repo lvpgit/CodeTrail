@@ -2,10 +2,7 @@
 .env.*
 !.env.example
 .venv/
-docs
-!/docs/
-/docs/*
-!/docs/Skill接入与实现.md
+docs/
 greeting.txt
 
 # Python 缓存与构建产物

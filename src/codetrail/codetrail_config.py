@@ -43,6 +43,8 @@ _KNOWN_FIELDS: frozenset[str] = frozenset({
     "context_budget",
     "summary_max_tokens",
     "compact_keep_recent",
+    "memory_top_k",
+    "memory_max_tokens",
     "mcp_servers",
 })
 
@@ -71,6 +73,8 @@ class CodeTrailConfig:
     context_budget: int | None = None
     summary_max_tokens: int | None = None
     compact_keep_recent: int | None = None
+    memory_top_k: int | None = None
+    memory_max_tokens: int | None = None
     mcp_servers: dict | None = None
 
     # 内部字段：记录配置的保存或读取来源。
@@ -117,6 +121,8 @@ class CodeTrailConfig:
             context_budget = data.get("context_budget"),
             summary_max_tokens = data.get("summary_max_tokens"),
             compact_keep_recent = data.get("compact_keep_recent"),
+            memory_top_k = data.get("memory_top_k"),
+            memory_max_tokens = data.get("memory_max_tokens"),
             mcp_servers = data.get("mcp_servers"),
             _source_path = source,
         )
@@ -171,7 +177,7 @@ class CodeTrailConfig:
         )
         for key in (
             "auto_compact", "context_budget", "summary_max_tokens", "compact_keep_recent",
-            "mcp_servers",
+            "memory_top_k", "memory_max_tokens", "mcp_servers",
         ):
             local_value = getattr(local_cfg, key)
             setattr(merged, key, local_value if local_value is not None else getattr(global_cfg, key))
@@ -231,6 +237,7 @@ class CodeTrailConfig:
             settings.timeout = self.timeout
         for key in (
             "auto_compact", "context_budget", "summary_max_tokens", "compact_keep_recent",
+            "memory_top_k", "memory_max_tokens",
         ):
             value = getattr(self, key)
             if value is not None:
@@ -291,7 +298,10 @@ def set_config_value(key: str, value: Any, global_: bool = False,
         from codetrail.mcp_config import parse_mcp_servers
         value = json.loads(value) if isinstance(value, str) else value
         parse_mcp_servers(value)
-    elif key in ("context_budget", "summary_max_tokens", "compact_keep_recent"):
+    elif key in (
+        "context_budget", "summary_max_tokens", "compact_keep_recent",
+        "memory_top_k", "memory_max_tokens",
+    ):
         if isinstance(value, bool) or not isinstance(value, (int, str)):
             raise ValueError(f"{key} must be a positive integer")
         value = int(value)
