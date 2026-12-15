@@ -173,6 +173,9 @@ class MockAPIClient:
         self.last_tools: list[dict[str, Any]] | None = None
         self.requests: list[dict[str, Any]] = []
 
+    async def close(self) -> None:
+        """模拟客户端没有实际连接需要释放。"""
+
     async def stream_message(  # type: ignore[override]
         self,
         messages: list[dict[str, Any]],

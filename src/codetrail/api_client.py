@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator
 
 import anthropic
 
 from codetrail.config import Settings
+from codetrail.tracing import span
 
 logger = logging.getLogger("codetrail")
 
@@ -114,6 +116,33 @@ class AssistantResponse:
 # API 客户端
 # ============================================================================
 
+async def request_model(
+    client: APIClient, role: str, *, on_event: Callable[[StreamEvent], None] | None = None,
+    **request: Any,
+) -> AssistantResponse | None:
+    """消费一次完整的流。主循环、摘要、子任务统一按本次响应统计用量。"""
+    with span("model", role=role) as step:
+        response = None
+        async for event in client.stream_message(**request):
+            if on_event:
+                on_event(event)
+            if event.type == "done":
+                response = event.data
+        if response is None:
+            step.status = "no_response"
+            return None
+        step.data["stop"] = response.stop_reason
+        # 只记录是否有文本和请求的工具名。正文和参数不进入轨迹。
+        step.data["has_text"] = bool(response.text.strip())
+        if calls := response.tool_uses:
+            step.data["tools"] = [call.name for call in calls]
+        for key in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                    "cache_creation_input_tokens"):
+            if response.usage.get(key) is not None:
+                step.data[key] = response.usage[key]
+        return response
+
+
 class APIClient:
     """Anthropic Messages API 的异步流式客户端。
 
@@ -141,6 +170,16 @@ class APIClient:
             kwargs["base_url"] = self.settings.base_url
 
         return anthropic.AsyncAnthropic(**kwargs)
+
+    async def close(self) -> None:
+        """结束会话时释放模型客户端持有的 HTTP 连接。"""
+        await self._client.close()
+
+    async def reload(self) -> None:
+        """按新配置替换 SDK 连接。主 Agent 和子 Agent 仍共用当前客户端。"""
+        previous = self._client
+        self._client = self._build_client()
+        await previous.close()
 
     # ------------------------------------------------------------------
     # 流式消息调用

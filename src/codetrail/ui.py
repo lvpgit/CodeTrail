@@ -8,10 +8,14 @@ from __future__ import annotations
 import asyncio
 import difflib
 import json
+import logging
+import sqlite3
 import sys
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
@@ -35,9 +39,11 @@ from codetrail.session_state import SessionState
 from codetrail.session_store import SessionRecord, SessionStore, SessionStoreError
 from codetrail.skills import SkillCatalog, SkillError
 from codetrail.tools import AskUserTool, ToolResult, create_tool_registry
+from codetrail.tracing import TraceStore
 
 if TYPE_CHECKING:
     from codetrail.codetrail_config import CodeTrailConfig
+    from codetrail.mcp_client import MCPManager
 
 
 # ============================================================================
@@ -166,6 +172,122 @@ def _show_skills(console: Console, skills: SkillCatalog) -> None:
         console.print(warning, style="warning", markup=False)
 
 
+def _trace_steps(root: dict, depth: int = 0):
+    """按开始顺序展开轨迹，保留审批和子任务的层级。"""
+    for step in root["children"]:
+        yield depth, step
+        yield from _trace_steps(step, depth + 1)
+
+
+def _trace_reply(data: dict) -> str:
+    """说明模型的回复类型。工具是否执行由后续调度决定。"""
+    stop = data.get("stop")
+    if stop == "tool_use":
+        names = "、".join(data.get("tools", []))
+        prefix = "附带说明并" if data.get("has_text") else ""
+        return f"{prefix}请求调用 {names}" if names else "请求调用工具"
+    if stop == "max_tokens":
+        return "达到输出上限"
+    if stop == "end_turn":
+        if data.get("has_text") is False:
+            return "未返回文本"
+        replies = {"main": "最终答复", "subagent": "子任务答复", "summary": "返回摘要"}
+        return replies[data["role"]]
+    return "结束生成"
+
+
+def _trace_timeline(steps: list[tuple[int, dict]]) -> Table:
+    """同一次模型调用分两行展示。耗时只在请求行显示一次。"""
+    table = Table("+ms", "步骤", "状态", "耗时 ms", "详情", box=None)
+    labels = {
+        "prepare": "准备上下文", "memory": "记忆检索", "approval": "人工审批",
+        "summary": "生成摘要", "preview": "输出预览", "subagent": "子任务",
+    }
+    roles = {"main": "主 Agent", "subagent": "子 Agent", "summary": "上下文摘要"}
+    number = 0
+    for depth, step in steps:
+        kind, data, status = step["kind"], step["data"], step["status"]
+        start, duration = step["start_ms"], step["duration_ms"]
+        indent = "  " * depth
+        if kind == "model":
+            number += 1
+            source = roles[data["role"]]
+            detail = f"in {data.get('input_tokens', '?')}"
+            if status != "ok":
+                detail = data.get("error", "未收到完整回复")
+            table.add_row(
+                str(start), Text(f"{indent}模型请求 #{number}", style="bold cyan"),
+                Text(status), str(duration), Text(f"{source} · {detail}"),
+            )
+            if status != "ok":
+                continue
+            table.add_row(
+                str(round(start + duration, 2)),
+                Text(f"{indent}模型回复 #{number}", style="green"),
+                Text(data.get("stop") or "-"), "",
+                Text(f"{_trace_reply(data)} · out {data.get('output_tokens', '?')}"),
+            )
+            continue
+
+        label = labels.get(kind, kind)
+        details = " ".join(f"{k}={v}" for k, v in data.items() if k not in ("name", "call_id"))
+        if kind == "tool":
+            label = "工具未执行" if status in ("denied", "unknown") else "工具执行"
+            details = f"{data['name']}  {details}".rstrip()
+        table.add_row(
+            str(start), Text(indent + label, style="bold magenta" if kind == "tool" else ""),
+            Text(status), str(duration), Text(details),
+        )
+    return table
+
+
+def _show_trace(console: Console, store: TraceStore, arg: str) -> None:
+    """查看当前目录的执行记录，不加载会话或请求模型。"""
+    listing = arg.lower() == "list"
+    if arg and not listing and not arg.isdecimal():
+        console.print("Usage: /trace [list|ID]", markup=False)
+        return
+    try:
+        rows = store.recent(int(arg) if arg and not listing else None, 10 if listing else 1)
+        records = [(row, json.loads(row["payload"])) for row in rows]
+    except (sqlite3.Error, ValueError, OverflowError) as exc:
+        console.print(f"Could not read traces: {exc}", style="warning", markup=False)
+        return
+    if not records:
+        console.print("No matching trace in this working directory.", style="muted")
+        return
+    if listing:
+        table = Table("ID", "Started (UTC)", "Mode", "Session", "Status", "ms")
+        for row, root in records:
+            table.add_row(
+                str(row["id"]), row["started_at"][:19].replace("T", " "), root["kind"],
+                (row["session_id"] or "-")[:8], root["status"], str(root["duration_ms"]),
+            )
+        console.print(table)
+        return
+
+    row, root = records[0]
+    steps = list(_trace_steps(root))
+    models = [s["data"] for _, s in steps if s["kind"] == "model"]
+    tools = [s["status"] for _, s in steps if s["kind"] == "tool"]
+    executed = sum(status not in ("unknown", "denied") for status in tools)
+    summaries = sum(s["kind"] == "summary" and s["status"] == "ok" for _, s in steps)
+    previews = sum(s["kind"] == "preview" for _, s in steps)
+    reason = root["data"].get("error", root["status"])
+    console.print(
+        f"Trace #{row['id']} · {root['kind']} · {row['started_at']} · {root['data']['model']}\n"
+        f"{reason} · {root['duration_ms']} ms · {len(models)} model calls · "
+        f"in {sum(m.get('input_tokens', 0) for m in models)} / "
+        f"out {sum(m.get('output_tokens', 0) for m in models)} tokens\n"
+        f"Tools {tools.count('ok')}/{executed} OK · "
+        f"{tools.count('denied')} denied · {tools.count('unknown')} unknown · "
+        f"{summaries} summaries · {previews} previews",
+        markup=False,
+    )
+    if steps:
+        console.print(_trace_timeline(steps))
+
+
 def _show_memory_result(console: Console, name: str, result: ToolResult) -> None:
     """模型搜索只在终端显示状态，完整正文可通过本地命令查看。"""
     if result.is_error:
@@ -195,6 +317,65 @@ def _expand_skill_command(command: str, skills: SkillCatalog) -> str:
     )
 
 
+async def _close_connections(connections: AsyncExitStack) -> None:
+    """关闭连接时处理 Windows 对端先断开引起的套接字清理错误。"""
+    if sys.platform != "win32":
+        await connections.aclose()
+        return
+
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+
+    def on_error(loop: asyncio.AbstractEventLoop, context: dict) -> None:
+        exc = context.get("exception")
+        callback = getattr(context.get("handle"), "_callback", None)
+        name = getattr(callback, "__qualname__", "")
+        if (
+            isinstance(exc, ConnectionResetError)
+            and getattr(exc, "winerror", None) == 10054
+            and name == "_ProactorBasePipeTransport._call_connection_lost"
+        ):
+            # CPython 的 shutdown() 失败会跳过紧接着的 close()。
+            # 按原回调的顺序关闭套接字并释放引用。其他异常交回原处理器。
+            transport = callback.__self__
+            sock = getattr(transport, "_sock", None)
+            if sock is not None:
+                sock.close()
+                transport._sock = None
+                logging.getLogger("codetrail").debug("Peer reset during Windows socket shutdown")
+                return
+        if previous is not None:
+            previous(loop, context)
+        else:
+            loop.default_exception_handler(context)
+
+    loop.set_exception_handler(on_error)
+    try:
+        await connections.aclose()
+        # Proactor 用 call_soon 安排关闭回调。让已排队的回调先执行一轮。
+        await asyncio.sleep(0)
+    finally:
+        loop.set_exception_handler(previous)
+
+
+@asynccontextmanager
+async def _agent_connections(agent: Agent) -> AsyncIterator[MCPManager]:
+    """交互和单次任务共用同一套清理流程。退出时先关闭 MCP 再释放模型连接。"""
+    from codetrail.mcp_client import MCPManager
+    from codetrail.mcp_config import parse_mcp_servers
+
+    settings = agent.settings
+    connections = AsyncExitStack()
+    connections.push_async_callback(agent.client.close)
+    try:
+        manager = MCPManager(
+            parse_mcp_servers(settings.mcp_servers), agent.registry, settings.working_dir,
+        )
+        yield await connections.enter_async_context(manager)
+    finally:
+        await _close_connections(connections)
+
+
 # ============================================================================
 # 交互式 REPL
 # ============================================================================
@@ -216,6 +397,7 @@ class REPL:
         history_path = Path.home() / ".codetrail" / "history"
         history_path.parent.mkdir(parents=True, exist_ok=True)
         self.session_store = SessionStore(history_path.parent / "sessions.db")
+        self.trace_store = TraceStore(history_path.parent / "traces.db", settings.working_dir)
         self.memory_store = MemoryStore(self.session_store.path, settings.working_dir)
 
         # ---- 注入 AskUser 回调 ----
@@ -263,13 +445,8 @@ class REPL:
     # ------------------------------------------------------------------
 
     async def run(self) -> None:
-        """在交互期间保持 MCP 连接，正常退出或异常离开时都释放连接。"""
-        from codetrail.mcp_client import MCPManager
-        from codetrail.mcp_config import parse_mcp_servers
-
-        async with MCPManager(
-            parse_mcp_servers(self.settings.mcp_servers), self.registry, self.settings.working_dir,
-        ) as manager:
+        """在交互期间复用模型和 MCP 连接。"""
+        async with _agent_connections(self.agent) as manager:
             self.mcp_manager = manager
             if manager.connections:
                 self._show_mcp_status()
@@ -330,8 +507,10 @@ class REPL:
                 self._session_dirty = True
                 self._session_incomplete = True
                 try:
-                    # agent运行过程中实时流式文本是通过ui这边的回调函数显示在终端的
-                    result = await self.agent.run(user_input, memory_query=memory_query)
+                    # capture 为本次输入创建 chat 根节点。离开 with 时保存整棵树。
+                    with self.trace_store.capture("chat", self.settings.model, self.session_id):
+                        # Agent 通过 UI 回调实时显示流式文本。
+                        result = await self.agent.run(user_input, memory_query=memory_query)
                 except KeyboardInterrupt:
                     self.console.print("\n[warning]⚠  Interrupted.[/]")
                     self._report_unsaved_turn()
@@ -608,7 +787,10 @@ class REPL:
             return self._handle_command(cmd)
         self.console.print("Summarizing older context with the current model…", style="info")
         try:
-            changed = await self.agent.summarize_history()
+            with self.trace_store.capture("compact", self.settings.model, self.session_id) as trace:
+                changed = await self.agent.summarize_history()
+                if not changed:
+                    trace.status = "skipped"
         except Exception as exc:
             self.console.print(f"Context unchanged: {exc}", style="warning", markup=False)
             return False
@@ -671,6 +853,10 @@ class REPL:
                 self.console.print("[success]✓  Current conversation cleared and saved.[/]")
             return False
 
+        if command == "/trace":
+            _show_trace(self.console, self.trace_store, parts[1].strip() if len(parts) > 1 else "")
+            return False
+
         if command == "/usage":
             self._print_usage_table()
             return False
@@ -710,6 +896,7 @@ class REPL:
             ("/clear",          "Clear and save the current session (including usage)"),
             ("/compact",        "Summarize older context using the current model (API call)"),
             ("/usage",          "Display cumulative token usage statistics"),
+            ("/trace [list|ID]", "Show the latest task, recent traces or one trace by ID"),
             ("/mcp",            "Show MCP connection status and tool names"),
             ("/memory [help]",  "List project memories or show search/add/update/delete syntax"),
             ("/skills [reload]", "List skills and sources, or rescan skill directories"),
@@ -1268,8 +1455,7 @@ class REPL:
             )
             # 热更新：将修改后的全局配置应用到运行设置。
             cfg.apply_to(self.settings)
-            # 使用更新后的凭据重新构造 API 客户端。
-            self.agent.client = self.agent.client.__class__(self.settings)
+            await self.agent.client.reload()
         else:
             self.console.print("\n[muted]  No changes made.[/]")
 
@@ -1519,6 +1705,10 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
     """
     console = Console(theme=THEME)
     command = prompt.strip().split(maxsplit=1)
+    trace_store = TraceStore(Path.home() / ".codetrail" / "traces.db", settings.working_dir)
+    if command and command[0].lower() == "/trace":
+        _show_trace(console, trace_store, command[1] if len(command) > 1 else "")
+        return ""
     memory_store = MemoryStore(Path.home() / ".codetrail" / "sessions.db", settings.working_dir)
     if command and command[0].lower() == "/memory":
         await handle_memory_command(prompt, memory_store, console)
@@ -1584,13 +1774,10 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
     memory_query = prompt
     if command and command[0].lower() == "/skill":
         prompt = _expand_skill_command(prompt.strip(), agent.skills)
-    from codetrail.mcp_client import MCPManager
-    from codetrail.mcp_config import parse_mcp_servers
-    async with MCPManager(
-        parse_mcp_servers(settings.mcp_servers), registry, settings.working_dir,
-    ) as manager:
+    async with _agent_connections(agent) as manager:
         if manager.connections:
             console.print("\n".join(manager.status_lines()), markup=False)
-        result = await agent.run(prompt, memory_query=memory_query)
+        with trace_store.capture("prompt", settings.model):
+            result = await agent.run(prompt, memory_query=memory_query)
     print()  # 流式输出后的末尾换行
     return result

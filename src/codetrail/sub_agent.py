@@ -11,11 +11,12 @@ from typing import Any, Awaitable, Callable, Literal
 
 from codetrail.api_client import (
     APIClient,
-    AssistantResponse,
     TextBlock,
     ToolUseBlock,
+    request_model,
 )
 from codetrail.tools.base import ToolRegistry, ToolResult
+from codetrail.tracing import annotate, span
 
 logger = logging.getLogger("codetrail")
 
@@ -241,16 +242,13 @@ class SubAgent:
             turns += 1
 
             # ---- 调用 API ----
-            response: AssistantResponse | None = None
-            async for event in self.client.stream_message(
-                messages=self.messages,
-                system=system_prompt,
-                tools=tool_schemas if tool_schemas else None,
-            ):
-                if event.type == "done":
-                    response = event.data
+            response = await request_model(
+                self.client, "subagent", messages=self.messages,
+                system=system_prompt, tools=tool_schemas or None,
+            )
 
             if response is None:
+                annotate(status="no_response", turns=turns)
                 return "[SubAgent error: no response from API]"
 
             # ---- 记录完成轮数 ----
@@ -281,6 +279,7 @@ class SubAgent:
 
             # ---- 模型未请求工具时结束 ----
             if not response.has_tool_use:
+                annotate(status=response.stop_reason, turns=turns)
                 break
 
             # ---- 执行工具，子 Agent 内部全部自动批准 ----
@@ -289,6 +288,8 @@ class SubAgent:
                 tool = self.registry.get(tu.name)
                 if tool is None:
                     # 工具不在当前子 Agent 白名单中，或名称未知。
+                    with span("tool", name=tu.name, call_id=tu.id) as step:
+                        step.status = "unknown"
                     tool_results.append({
                         "type": "tool_result",
                         "tool_use_id": tu.id,
@@ -311,7 +312,10 @@ class SubAgent:
                     except Exception:  # noqa: BLE001 — 界面回调失败不应使任务崩溃
                         pass
 
-                result: ToolResult = await tool.execute(tu.input, self.working_dir)
+                with span("tool", name=tu.name, call_id=tu.id) as step:
+                    result: ToolResult = await tool.execute(tu.input, self.working_dir)
+                    if result.is_error:
+                        step.status = "error"
 
                 if self.on_tool_end:
                     try:
@@ -343,6 +347,7 @@ class SubAgent:
             #   2. 构造带 [max_turns_reached] 的结果，
             #      让父 Agent 获得停止原因及部分上下文，而不是空字符串。
             # ----------------------------------------------------------------
+            annotate(status="max_turns", turns=turns)
             logger.warning(
                 "SubAgent '%s' (%s) hit the %d-turn limit (task incomplete)",
                 self.name, self.agent_type, self.max_turns,

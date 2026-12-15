@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, TYPE_CHECKING
 
 from codetrail.tools.base import BaseTool, ToolResult
+from codetrail.tracing import span
 
 if TYPE_CHECKING:
     from codetrail.api_client import APIClient
@@ -147,7 +148,9 @@ class SubAgentTool(BaseTool):
 
         # ---- 运行子 Agent 并获取输出 ----
         try:
-            result_text = await sub.run(prompt)
+            kinds = self.input_schema["properties"]["agent_type"]["enum"]
+            with span("subagent", agent_type=agent_type if agent_type in kinds else "other"):
+                result_text = await sub.run(prompt)
         except Exception as exc:
             logger.exception(
                 "Sub-agent '%s' (type=%s) raised an exception",

@@ -6,13 +6,14 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from contextlib import AsyncExitStack
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 from codetrail.config import Settings
-from codetrail.ui import REPL
-
+from codetrail.ui import REPL, _close_connections
 
 # ---------------------------------------------------------------------------
 # 测试 fixture
@@ -73,6 +74,7 @@ class TestCtrlCAtPrompt:
         await repl.run()
 
         assert call_count == 1, "REPL should exit after first Ctrl+C, not loop"
+        assert repl.agent.client._client.is_closed()
 
     async def test_ctrl_c_prints_exit_message(self, repl: REPL) -> None:
         """Ctrl+C 应显示退出和告别消息。"""
@@ -114,6 +116,7 @@ class TestCtrlCDuringAgent:
             if call_count == 1:
                 return "do something"
             elif call_count == 2:
+                assert not repl.agent.client._client.is_closed()
                 return "/exit"
             return None  # pragma: no cover
 
@@ -127,3 +130,58 @@ class TestCtrlCDuringAgent:
 
         # REPL 中断后应继续运行，再通过 /exit 退出。
         assert call_count == 2, "REPL should continue after agent Ctrl+C"
+        assert repl.agent.client._client.is_closed()
+
+
+async def test_cancelled_session_closes_model_client(repl):
+    repl._run_conversation = AsyncMock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await repl.run()
+    assert repl.agent.client._client.is_closed()
+
+
+async def test_windows_reset_is_ignored_only_during_socket_shutdown():
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    reported = []
+
+    def record(loop, context):
+        reported.append(context)
+
+    reset = ConnectionResetError("reset")
+    reset.winerror = 10054
+    sock = Mock()
+    callback = SimpleNamespace(
+        __qualname__="_ProactorBasePipeTransport._call_connection_lost",
+        __self__=SimpleNamespace(_sock=sock),
+    )
+    handle = SimpleNamespace(_callback=callback)
+    closing = {"handle": handle, "exception": reset}
+    other_callback = {"message": "Exception in callback read()", "exception": reset}
+    other_error = {"handle": handle, "exception": RuntimeError("failed")}
+    connections = AsyncExitStack()
+    for event in (other_error, other_callback, closing):
+        connections.callback(loop.call_soon, loop.call_exception_handler, event)
+
+    loop.set_exception_handler(record)
+    try:
+        loop.call_exception_handler(closing)
+        sock.close.assert_not_called()
+        with patch("codetrail.ui.sys", platform="win32"):
+            await _close_connections(connections)
+        sock.close.assert_called_once_with()
+        assert callback.__self__._sock is None
+        assert loop.get_exception_handler() is record
+        assert reported == [closing, other_callback, other_error]
+    finally:
+        loop.set_exception_handler(previous)
+
+
+async def test_close_failure_propagates_and_restores_handler():
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    connections = AsyncExitStack()
+    connections.push_async_callback(AsyncMock(side_effect=ConnectionResetError("close failed")))
+    with patch("codetrail.ui.sys", platform="win32"), pytest.raises(ConnectionResetError):
+        await _close_connections(connections)
+    assert loop.get_exception_handler() is previous

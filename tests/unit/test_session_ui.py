@@ -228,15 +228,18 @@ async def test_restored_tool_history_is_context_and_is_not_replayed(make_repl, s
     repl.agent._execute_tools.assert_not_called()
 
 
-async def test_single_prompt_does_not_use_session_storage(settings):
+async def test_single_prompt_does_not_use_session_storage(settings, monkeypatch):
     from codetrail.ui import run_single_prompt
 
+    monkeypatch.setattr("codetrail.ui.Path.home", lambda: settings.working_dir)
+
     with (
-        patch("codetrail.ui.Agent") as agent,
+        patch("codetrail.ui.Agent.run", return_value="single response"),
+        patch("codetrail.api_client.APIClient.close") as close,
         patch("codetrail.ui.SessionStore", side_effect=AssertionError("Unexpected storage")),
     ):
-        agent.return_value.run = AsyncMock(return_value="single response")
         assert await run_single_prompt(settings, "one question") == "single response"
+        close.assert_awaited_once()
 
 
 async def test_restored_history_reaches_real_sdk_http_payload(make_repl, settings):
@@ -279,11 +282,17 @@ async def test_restored_history_reaches_real_sdk_http_payload(make_repl, setting
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
     ) as sdk:
         repl.agent.client._client = sdk
-        repl._get_input = AsyncMock(side_effect=["What did I ask before?", None])
+
+        async def inputs():
+            yield "What did I ask before?"
+            # 退出前用同一客户端发起摘要请求。
+            repl.agent.messages = state_for("older context " * 200).messages * 8
+            assert await repl.agent.summarize_history()
+            yield None
+
+        repl._get_input = inputs().__anext__
         await repl.run()
-        # 同一客户端执行摘要；验证真实 SDK 序列化中没有工具，且输出限制可单独指定。
-        repl.agent.messages = state_for("older context " * 200).messages * 8
-        assert await repl.agent.summarize_history()
+        assert sdk.is_closed()
 
     assert len(captured) == 2
     assert captured[0]["messages"] == [
@@ -411,6 +420,7 @@ async def test_single_prompt_connects_and_closes_mcp(settings, monkeypatch):
     from codetrail.ui import run_single_prompt
     from tests.unit.test_mcp import FakeClient, config
 
+    monkeypatch.setattr("codetrail.ui.Path.home", lambda: settings.working_dir)
     client = FakeClient()
     monkeypatch.setattr("codetrail.mcp_client.Client", lambda *a, **k: client)
     settings.mcp_servers = {"demo": config()}

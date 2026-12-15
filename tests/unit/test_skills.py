@@ -173,6 +173,7 @@ async def test_single_prompt_listing_needs_no_api_key_or_mcp(settings, capsys):
 
 
 async def test_single_prompt_manual_guide_available_on_first_call(settings, monkeypatch):
+    monkeypatch.setattr("codetrail.ui.Path.home", lambda: settings.working_dir)
     write_skill(settings.working_dir, body="Check all tests")
     client = MockAPIClient([make_text_response("Reviewed")])
     monkeypatch.setattr("codetrail.agent.APIClient", lambda settings: client)

@@ -4,6 +4,7 @@ import json
 import re
 
 from codetrail.memory_store import Memory, MemoryStoreError
+from codetrail.tracing import annotate
 
 
 def retrieve(items: list[Memory], query: str, *, automatic: bool = False) -> list[Memory]:
@@ -44,6 +45,7 @@ def format_memories(
 ) -> str:
     """按优先级逐条试放，计入标题和 JSON 转义。放不下的整条跳过，继续试短记录。"""
     if budget <= 0 or limit <= 0:
+        annotate(selected=0)
         return ""
     selected = []
     result = ""
@@ -61,4 +63,5 @@ def format_memories(
         result = candidate
         if len(selected) >= limit:
             break
+    annotate(selected=len(selected))
     return result

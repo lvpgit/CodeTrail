@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from codetrail.tools.base import BaseTool, ToolResult
+from codetrail.tracing import annotate
 from codetrail.utils import truncate_output
 
 logger = logging.getLogger("codetrail")
@@ -83,6 +84,7 @@ class BashTool(BaseTool):
         # ---- 检查已知危险命令模式 ----
         for pattern in _BLOCKED_PATTERNS:
             if re.search(pattern, command):
+                annotate(error="blocked")
                 return ToolResult(
                     f"Blocked: command matches dangerous pattern '{pattern}'",
                     is_error=True,
@@ -104,6 +106,7 @@ class BashTool(BaseTool):
             stderr_str = stderr_bytes.decode("utf-8", errors="replace")
 
             # ---- 汇总输出 ----
+            annotate(exit_code=proc.returncode)
             parts: list[str] = []
             if stdout_str.strip():
                 parts.append(stdout_str.strip())
@@ -119,10 +122,12 @@ class BashTool(BaseTool):
             )
 
         except TimeoutError:
+            annotate(error="timeout")
             return ToolResult(
                 f"Command timed out after {timeout}s", is_error=True
             )
         except OSError as exc:
+            annotate(error=type(exc).__name__)
             return ToolResult(f"Failed to run command: {exc}", is_error=True)
         finally:
             if not completed:

@@ -18,6 +18,7 @@ from codetrail.api_client import (
     TextBlock,
     TokenUsage,
     ToolUseBlock,
+    request_model,
 )
 from codetrail.compaction import (
     SUMMARY_PROMPT,
@@ -43,6 +44,7 @@ from codetrail.tools import (
 )
 from codetrail.tools.memory_tool import ConfirmMemory, SaveMemoryTool, SearchMemoryTool
 from codetrail.tools.skill_tool import LoadSkillTool
+from codetrail.tracing import annotate, span, wait_for_approval
 
 logger = logging.getLogger("codetrail")
 
@@ -220,10 +222,12 @@ class Agent:
         try:
             records = await asyncio.to_thread(self.memory_store.list_all)
         except MemoryStoreError as exc:
+            annotate(status="error", error=type(exc).__name__)
             if self.callbacks.on_memory_warning:
                 self.callbacks.on_memory_warning(f"Skipping project memories: {exc}")
             return system
         matches = retrieve(records, query, automatic=True)
+        annotate(matched=len(matches), selected=0)
         if not matches:
             return system
         # 首次主请求能放下时只使用余量，避免仅因召回记忆而额外调用摘要模型。
@@ -251,16 +255,25 @@ class Agent:
         """
         self.messages.append(make_user_message(user_input))
 
-        base_system = self._system_prompt()
-        tool_schemas = tools_to_api_schema(self.registry.all_tools)
+        with span("prepare") as preparation:
+            base_system = self._system_prompt()
+            tool_schemas = tools_to_api_schema(self.registry.all_tools)
+            preparation.data["tools"] = len(tool_schemas)
         query = user_input if memory_query is None else memory_query
-        base_system = await self._recall_memories(query, base_system, tool_schemas)
+        if self.memory_store is not None:
+            with span("memory"):
+                base_system = await self._recall_memories(query, base_system, tool_schemas)
         verify_memory = self.memory_store is not None and requests_memory_write(query)
         # 只认这次用户输入之后的真实写入结果，旧会话里的成功记录不能用作凭据。
         memory_writes: list[bool] = []
 
         final_text = ""
         turns = 0
+
+        def relay(event: StreamEvent) -> None:
+            # 明确要求记忆时，先核对结果再展示答复，避免提前打印“已经记住”。
+            if not (verify_memory and event.type == "text"):
+                self._relay_stream_event(event)
 
         while turns < self.settings.max_turns:
             # 请求可能使用工具输出预览，后续回复仍追加到原始消息列表。
@@ -269,20 +282,12 @@ class Agent:
             self._turn_count += 1
 
             # ---- 消费 API 流式响应 ----
-            response: AssistantResponse | None = None
-
-            async for event in self.client.stream_message(
-                messages=request_messages,
-                system=system_prompt,
-                tools=tool_schemas if tool_schemas else None,
-            ):
-                # 明确要求记忆时，先核对结果再展示答复，避免提前打印“已经记住”。
-                if not (verify_memory and event.type == "text"):
-                    self._relay_stream_event(event)
-                if event.type == "done":
-                    response = event.data
-
+            response = await request_model(
+                self.client, "main", messages=request_messages, system=system_prompt,
+                tools=tool_schemas or None, on_event=relay,
+            )
             if response is None:
+                annotate(status="no_response")
                 final_text = "[Error: no response from API]"
                 break
 
@@ -298,6 +303,7 @@ class Agent:
 
             # ---- 检查停止条件 ----（没有工具调用，则停止）
             if not response.has_tool_use:
+                annotate(status=response.stop_reason)
                 break
 
             # ---- 执行模型请求的工具 ----
@@ -316,6 +322,7 @@ class Agent:
             # 因此 final_text 可能为空。尝试恢复历史中的
             # 部分结果，沿用 extractPartialResult 的思路。
             # ----------------------------------------------------------------
+            annotate(status="max_turns")
             logger.warning(
                 "Agent hit the %d-turn limit without a final end_turn response",
                 self.settings.max_turns,
@@ -463,8 +470,17 @@ class Agent:
         MCP 工具在非自动批准模式下若缺少审核回调，也直接拒绝执行。
         返回的 tool_use_id 对应本次调用；结果稍后由 run() 加入消息历史。
         """
+        # 工具和刚结束的模型调用是同级节点。调度期间的审批挂在工具下。
+        with span("tool", name=tu.name, call_id=tu.id) as step:
+            result = await self._dispatch_tool(tu)
+            if result["is_error"] and step.status == "ok":
+                step.status = "error"
+            return result
+
+    async def _dispatch_tool(self, tu: ToolUseBlock) -> dict[str, Any]:
         tool = self.registry.get(tu.name)
         if not tool:
+            annotate(status="unknown")
             return {
                 "type": "tool_result",
                 "tool_use_id": tu.id,
@@ -485,8 +501,8 @@ class Agent:
         # 人工审核工具调用
         if needs_permission:
             if self.callbacks.ask_permission:
-                allowed = await self.callbacks.ask_permission(
-                    tu.name, _tool_use_summary(tu), tu.input
+                allowed = await wait_for_approval(
+                    self.callbacks.ask_permission(tu.name, _tool_use_summary(tu), tu.input)
                 )
                 if not allowed:
                     return {
@@ -496,6 +512,7 @@ class Agent:
                         "is_error": True,
                     }
             elif getattr(tool, "requires_explicit_approval", False):
+                annotate(status="denied", error="missing_permission_handler")
                 return {
                     "type": "tool_result", "tool_use_id": tu.id,
                     "content": "MCP tool requires approval, but no permission handler is available.",
@@ -597,16 +614,18 @@ class Agent:
                 "Tool previews cannot free enough space. "
                 "No older interaction to summarize. Reduce input or increase context_budget."
             )
-        request = await self._summarize_history(starts, system, tools, require_budget=True)
+        with span("summary", mode="auto"):
+            request = await self._summarize_history(starts, system, tools, require_budget=True)
         return with_summary(system, self.context_summary), request
 
     def _report_preview(self, target: str, before: int, after: int) -> None:
         """告知用户哪些请求使用了节选，不打印工具正文。"""
-        if self.callbacks.on_compaction:
-            self.callbacks.on_compaction(
-                f"Long tool output shortened for the {target} request "
-                f"(head and tail only, estimated {before} → {after})."
-            )
+        with span("preview", target=target, before=before, after=after):
+            if self.callbacks.on_compaction:
+                self.callbacks.on_compaction(
+                    f"Long tool output shortened for the {target} request "
+                    f"(head and tail only, estimated {before} → {after})."
+                )
 
     async def summarize_history(
         self, keep_recent: int | None = None, *, system: str | None = None,
@@ -633,7 +652,8 @@ class Agent:
             system = self._system_prompt()
         if tools is None:
             tools = tools_to_api_schema(self.registry.all_tools)
-        await self._summarize_history(starts, system, tools, require_budget=require_budget)
+        with span("summary", mode="manual"):
+            await self._summarize_history(starts, system, tools, require_budget=require_budget)
         return True
 
     async def _summarize_history(
@@ -679,13 +699,10 @@ class Agent:
         if require_budget and self.callbacks.on_compaction:
             self.callbacks.on_compaction(f"Automatically summarizing {removed} older messages…")
         source = summary_messages(self.context_summary, material)
-        response = None
-        async for event in self.client.stream_message(
-            messages=source, system=SUMMARY_PROMPT, tools=None,
+        response = await request_model(
+            self.client, "summary", messages=source, system=SUMMARY_PROMPT, tools=None,
             max_tokens=self.settings.summary_max_tokens,
-        ):
-            if event.type == "done":
-                response = event.data
+        )
         if response is None:
             raise ContextBudgetError(
                 "Summary stream ended without a completed response. "
@@ -745,6 +762,7 @@ class Agent:
             self._report_preview("main", after, estimate_context(request, combined, tools, output))
         self.context_summary = summary
         self.messages = retained
+        annotate(removed=removed, before=before, after=after)
         if self.callbacks.on_compaction:
             self.callbacks.on_compaction(
                 f"Context summarized: {removed} older messages, "

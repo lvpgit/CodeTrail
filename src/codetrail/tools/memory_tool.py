@@ -11,6 +11,7 @@ from codetrail.memory_retrieval import format_memories, retrieve
 from codetrail.memory_store import Memory, MemoryStore, MemoryStoreError, normalize_key
 from codetrail.session_store import workspace_key
 from codetrail.tools.base import BaseTool, ToolResult
+from codetrail.tracing import annotate, wait_for_approval
 
 ConfirmMemory = Callable[[Memory | None, Memory | None], Awaitable[bool]]
 
@@ -60,7 +61,7 @@ class SaveMemoryTool(BaseTool):
             # 模型有时只填必填字段。首次保存姓名时默认常驻，确认界面会显示此设置。
             defaults = {"pinned": True, "category": "profile"} if key == "user_name" else {}
             new = replace(old, **input_data) if old else Memory(**(defaults | input_data))
-            if not await self.confirm(old, new):
+            if not await wait_for_approval(self.confirm(old, new)):
                 return ToolResult("Memory write denied. Do not retry without a new request.", True)
             saved = await asyncio.to_thread(self.store.save, new)
             return ToolResult(f"Saved project memory #{saved.id} ({saved.key}).")
@@ -98,6 +99,7 @@ class SearchMemoryTool(BaseTool):
         try:
             items = await asyncio.to_thread(self.store.list_all)
             matches = retrieve(items, input_data["query"])
+            annotate(matched=len(matches), selected=0)
         except MemoryStoreError as exc:
             return ToolResult(str(exc), True)
         if not matches:

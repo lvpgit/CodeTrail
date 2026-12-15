@@ -20,6 +20,7 @@ from mcp.types import CallToolResult, TextContent, Tool
 
 from codetrail.mcp_config import MCPServerConfig, resolve_environment, server_cwd
 from codetrail.tools.base import BaseTool, ToolRegistry, ToolResult
+from codetrail.tracing import annotate
 from codetrail.utils import truncate_output
 
 
@@ -85,6 +86,7 @@ class MCPTool(BaseTool):
         except Exception as exc:
             kind = error_kind(exc)
             self.connection.last_error = kind
+            annotate(error=kind)
             return ToolResult(
                 f"MCP call failed ({kind}). Remote execution may have started; "
                 "no automatic retry was performed.", True,

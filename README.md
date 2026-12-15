@@ -91,6 +91,12 @@ codetrail --help
 - **单次模式**用 `-p` 执行一个任务后退出，不恢复或保存交互会话。`-p` 和 `--auto` 都会自动批准常规工具。需要逐次审核时请使用默认交互模式。
 - **权限范围**由本机用户和所连接服务决定。子 Agent 有独立对话，但共享工作目录。人工确认和命令拦截规则不提供系统沙箱。命令超时或任务取消后，程序会尝试清理进程树，已发生的文件修改不会自动撤销。
 
+### 回看一次任务的执行轨迹
+
+在交互界面输入 `/trace` 查看当前工作目录最近一次任务的耗时、模型请求、Token 用量、工具执行和审批结果。`/trace list` 列出最近 10 条，`/trace 12` 查看编号为 12 的轨迹。查询只读本地数据，退出后也可以用 `codetrail -p "/trace"` 查看。
+
+同编号的“模型请求”和“模型回复”合起来算一次调用。回复行显示模型请求的工具或最终答复，接下来的工具步骤显示程序实际做了什么。例如模型请求调用 `Edit`，随后出现“工具未执行  denied  Edit”，说明这次修改未获批准。
+
 ## 会话与记忆
 
 ### 继续上次的对话
@@ -183,6 +189,7 @@ python -m codetrail --config mcp.http.example.json
 | `~/.codetrail/codetrail.json` | 当前用户的全局配置 |
 | `<工作目录>/codetrail.json` | 项目配置，同名字段优先于全局配置。`mcp_servers` 整体覆盖 |
 | `~/.codetrail/sessions.db` | 会话快照与项目记忆，按工作目录区分 |
+| `~/.codetrail/traces.db` | 每次任务的执行指标，按工作目录查询，`/clear` 不会删除 |
 | `~/.codetrail/history` | 供终端上、下键翻阅的输入记录 |
 
 `-C` 改变工作目录，但不改变 `.env` 的查找位置。`--config <文件>` 只加载指定的 JSON，跳过默认全局和项目 JSON，仍读取环境变量。
@@ -214,11 +221,12 @@ python -m codetrail --config mcp.http.example.json
 | 会话与记忆 | [状态校验](src/codetrail/session_state.py)、[会话存储](src/codetrail/session_store.py)、[记忆存储](src/codetrail/memory_store.py)、[记忆检索](src/codetrail/memory_retrieval.py) |
 | 扩展能力 | [Skill 目录](src/codetrail/skills.py)、[MCP 客户端](src/codetrail/mcp_client.py) |
 | 命令执行 | [进程启动、超时与清理](src/codetrail/tools/bash_tool.py) |
+| 执行轨迹 | [步骤计时、层级记录与 SQLite 存储](src/codetrail/tracing.py) |
 
 安装开发依赖并激活虚拟环境后，可先用模拟模型和临时数据库运行以下测试，无需付费模型。
 
 ```bash
-python -m pytest tests/unit/test_memory.py tests/unit/test_skills.py -q
+python -m pytest tests/unit/test_memory.py tests/unit/test_skills.py tests/unit/test_tracing.py -q
 python -m pytest tests/unit/test_session_store.py tests/unit/test_history_compaction.py tests/unit/test_compaction.py -q
 ```
 
