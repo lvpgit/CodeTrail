@@ -33,6 +33,7 @@ from codetrail.history import compact_messages, retention_starts
 from codetrail.memory_requests import name_proposal, requests_memory_write, unsaved_reply
 from codetrail.memory_retrieval import format_memories, retrieve
 from codetrail.memory_store import MemoryStore, MemoryStoreError
+from codetrail.planning import Plan
 from codetrail.prompts import MEMORY_PREFIX, build_system_prompt, tools_to_api_schema
 from codetrail.session_state import USAGE_KEYS, SessionState
 from codetrail.session_store import workspace_key
@@ -44,6 +45,7 @@ from codetrail.tools import (
 )
 from codetrail.tools.memory_tool import ConfirmMemory, SaveMemoryTool, SearchMemoryTool
 from codetrail.tools.skill_tool import LoadSkillTool
+from codetrail.tools.todo_tool import TodoWriteTool
 from codetrail.tracing import annotate, span, wait_for_approval
 
 logger = logging.getLogger("codetrail")
@@ -98,7 +100,7 @@ def assistant_message_from_response(resp: AssistantResponse) -> dict[str, Any]:
 # 即使 auto_approve=False，此集合中的工具也自动批准。
 # 这些工具按约定不修改外部状态；该声明并非沙箱保证。
 SAFE_TOOLS: frozenset[str] = frozenset({
-    "Read", "Glob", "Grep", "AskUser", "ListDir",
+    "Read", "Glob", "Grep", "AskUser", "ListDir", "TodoWrite",
 })
 
 
@@ -157,6 +159,9 @@ class Agent:
         self.registry = registry
         self.skills = SkillCatalog(settings.working_dir)
         self.callbacks = callbacks or AgentCallbacks()
+        # 计划属于主 Agent。更新只改变会话状态。多次更新按写工具顺序执行。
+        self.plan = Plan()
+        self.registry.register(TodoWriteTool(self.plan))
         self.memory_store = memory_store
         if memory_store is not None:
             if memory_store.workspace != workspace_key(settings.working_dir):
@@ -231,7 +236,7 @@ class Agent:
         if not matches:
             return system
         # 首次主请求能放下时只使用余量，避免仅因召回记忆而额外调用摘要模型。
-        combined = with_summary(system, self.context_summary)
+        combined = with_summary(system + self.plan.context(), self.context_summary)
         used = estimate_context(self.messages, combined, tools, self.settings.max_tokens)
         if used > self.settings.context_budget and self.settings.auto_compact:
             # 历史本来就需压缩，先确保当前输入能放下，再由 _prepare_context 校验全部内容。
@@ -408,7 +413,7 @@ class Agent:
             self.callbacks.on_thinking(event.data)
         elif event.type == "tool_use_start" and self.callbacks.on_tool_start:
             # 这些工具等参数收齐后再展示，避免重复显示或缺少参数。
-            if event.data not in ("Task", "LoadSkill", "SaveMemory", "SearchMemory"):
+            if event.data not in ("Task", "LoadSkill", "SaveMemory", "SearchMemory", "TodoWrite"):
                 self.callbacks.on_tool_start(event.data, {})
 
     # ------------------------------------------------------------------
@@ -545,13 +550,14 @@ class Agent:
     # ------------------------------------------------------------------
 
     def clear_history(self) -> None:
-        """清空内存中的消息和摘要，并将主循环轮数归零；不清零用量，也不写数据库。"""
+        """清空内存中的消息、摘要和计划。保留用量统计。"""
         self.messages.clear()
         self.context_summary = ""
+        self.plan.todos.clear()
         self._turn_count = 0
 
     def export_state(self) -> SessionState:
-        """把 Agent 当前内存中的消息、摘要、累计轮数和用量转换成 SessionState 快照。
+        """把当前消息、摘要、计划、累计轮数和用量转换成 SessionState 快照。
 
         先校验数据，再返回独立副本；不修改当前 Agent，也不直接写数据库。
         UI 保存会话前调用它，再把返回值交给 SessionStore.save()。
@@ -562,10 +568,11 @@ class Agent:
             "turn_count": self._turn_count,
             "usage": {key: getattr(self.client.usage, key) for key in USAGE_KEYS},
             "context_summary": self.context_summary,
+            "todos": self.plan.todos,
         })
 
     def restore_state(self, state: SessionState) -> None:
-        """用传入快照替换 Agent 的消息、摘要、累计轮数和用量。
+        """用传入快照替换 Agent 的消息、摘要、计划、累计轮数和用量。
 
         先校验并复制 state，全部通过后才修改内存；校验失败时原状态不变。
         启动恢复、切换或清空会话时使用。客户端和工具继续使用现有实例，
@@ -577,12 +584,15 @@ class Agent:
         self._turn_count = checked.turn_count
         self.client.usage = usage
         self.context_summary = checked.context_summary
+        self.plan.todos = checked.todos
 
     async def _prepare_context(
         self, system: str, tools: list[dict],
     ) -> tuple[str, list[dict[str, Any]]]:
         """为下一次主请求准备系统提示词和消息，必要时摘要旧交互或预览工具输出。"""
         self.settings.validate_context_settings()
+        # 同一次用户输入内计划也会改变。每轮从基础提示词重新拼接并计入预算。
+        system += self.plan.context()
         combined = with_summary(system, self.context_summary)
         budget = self.settings.context_budget
         output = self.settings.max_tokens
@@ -650,6 +660,7 @@ class Agent:
             return False
         if system is None:
             system = self._system_prompt()
+        system += self.plan.context()
         if tools is None:
             tools = tools_to_api_schema(self.registry.all_tools)
         with span("summary", mode="manual"):

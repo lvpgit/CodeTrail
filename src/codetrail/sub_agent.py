@@ -196,8 +196,10 @@ class SubAgent:
         )
         self.registry = ToolRegistry()
         for tool in parent_registry.all_tools:
-            # 避免递归嵌套。长期记忆只由主 Agent 读取或提请用户确认。
-            if tool.name in allowed and tool.name not in {"Task", "SaveMemory", "SearchMemory"}:
+            # 子任务不能递归委派或修改主 Agent 的记忆和计划。
+            if tool.name in allowed and tool.name not in {
+                "Task", "SaveMemory", "SearchMemory", "TodoWrite",
+            }:
                 self.registry.register(tool)
 
     # ------------------------------------------------------------------

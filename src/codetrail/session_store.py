@@ -10,7 +10,8 @@ from pathlib import Path
 
 from codetrail.session_state import SessionState
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+SUPPORTED_VERSIONS = (1, 2, SCHEMA_VERSION)
 
 
 def workspace_key(path: Path) -> str:
@@ -103,7 +104,7 @@ class SessionStore:
             raise SessionStoreError("Session not found; use /sessions to see available IDs")
         if row["working_dir"] != workspace_key(working_dir):
             raise SessionStoreError("Session belongs to a different working directory")
-        if row["schema_version"] not in (1, SCHEMA_VERSION):
+        if row["schema_version"] not in SUPPORTED_VERSIONS:
             raise SessionStoreError("Unsupported session format version")
         try:
             state = SessionState.from_dict(json.loads(row["state_json"]))
@@ -146,7 +147,7 @@ class SessionStore:
             if revision != expected_revision:
                 raise SessionStoreError("Session changed in another process; refusing to overwrite")
             if old and (
-                old["working_dir"] != directory or old["schema_version"] not in (1, SCHEMA_VERSION)
+                old["working_dir"] != directory or old["schema_version"] not in SUPPORTED_VERSIONS
             ):
                 raise SessionStoreError("Session directory or format version mismatch")
             now = datetime.now(UTC).isoformat(timespec="microseconds")

@@ -34,6 +34,72 @@ def make_repl(settings, tmp_path):
     return create
 
 
+async def test_plan_progress_trace_resume_and_clear(make_repl, settings):
+    settings.auto_approve = False
+    todo = {"content": "检查 [red] 逻辑", "status": "in_progress"}
+    todo_input = {"todos": [todo, {"content": "运行测试", "status": "pending"}]}
+    repl = make_repl()
+    permission = AsyncMock(return_value=False)
+    repl.callbacks.ask_permission = permission
+    repl.agent.client = MockAPIClient([
+        make_tool_use_response("TodoWrite", "first", todo_input),
+        make_tool_use_response("Edit", "edit", {"path": "sample.txt"}),
+        make_text_response("Edit denied"),
+    ])
+    repl._get_input = AsyncMock(side_effect=["fix", "/plan", "/trace", None])
+    await repl.run()
+    permission.assert_awaited_once()
+    assert permission.await_args.args[0] == "Edit"
+    output = repl.console.file.getvalue()
+    assert output.count("任务计划 · 已完成 0/2") == 2
+    assert "→  检查 [red] 逻辑" in output and "○  运行测试" in output
+    assert "计划更新" in output and "进行中 1" in output
+    row, = repl.trace_store.recent(limit=10)
+    assert todo["content"] not in row["payload"] and "运行测试" not in row["payload"]
+    step = next(s for s in json.loads(row["payload"])["children"] if s["kind"] == "tool")
+    assert step["data"] == {
+        "name": "TodoWrite", "call_id": "first", "total": 2,
+        "completed": 0, "in_progress": 1, "pending": 1,
+    }
+
+    restarted = make_repl()
+    restarted.agent.client = MockAPIClient([])
+    restarted._initialize_session()
+    assert "任务计划 · 已完成 0/2" in restarted.console.file.getvalue()
+    assert restarted.agent.plan.todos == todo_input["todos"]
+    restarted._handle_command("/new")
+    assert not restarted.agent.plan.todos
+    restarted._handle_command(f"/resume {repl.session_id}")
+    assert restarted.agent.plan.todos == todo_input["todos"]
+    restarted._handle_command("/plan clear")
+    saved = restarted.session_store.load(repl.session_id, settings.working_dir).state
+    assert not restarted.agent.plan.todos and not saved.todos
+    assert saved.messages == repl.agent.messages and restarted.agent.client.call_count == 0
+
+
+async def test_interrupted_plan_keeps_last_saved_version(make_repl, settings):
+    first = {"todos": [{"content": "保留这条计划", "status": "in_progress"}]}
+    second = {"todos": [{"content": "未保存的新计划", "status": "pending"}]}
+    repl = make_repl()
+    repl.agent.client = MockAPIClient([
+        make_tool_use_response("TodoWrite", "original", first),
+        make_text_response("paused"),
+        make_tool_use_response("TodoWrite", "modified", second),
+        # 下一次请求没有预设响应。模拟模型中断。
+    ])
+    repl._get_input = AsyncMock(side_effect=["first", "next", "/plan clear", None])
+    await repl.run()
+    assert repl._session_incomplete and repl.agent.plan.todos == second["todos"]
+    restored = make_repl()
+    restored.agent.client = MockAPIClient([make_text_response("continued")])
+    restored._get_input = AsyncMock(side_effect=["继续", "/clear", None])
+    await restored.run()
+    assert "保留这条计划" in restored.agent.client.last_system
+    assert "未保存的新计划" not in restored.agent.client.last_system
+    assert not restored.agent.plan.todos
+    assert not restored.session_store.latest(settings.working_dir).state.todos
+
+
 def test_default_restore_chooses_latest_successful_save_in_directory(make_repl, settings):
     first = make_repl()
     store = first.session_store

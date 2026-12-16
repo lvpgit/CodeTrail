@@ -130,6 +130,15 @@ def build_system_prompt(
     # ---- 可用工具名称，仅用于说明 ----
     if tool_names:
         sections.append("## Available Tools\n" + ", ".join(tool_names))
+    if tool_names and "TodoWrite" in tool_names:
+        sections.append(
+            "For complex multi-step requests or when asked to track progress, use TodoWrite "
+            "before starting work. Skip it for simple requests. Update the full checklist as "
+            "steps finish or the plan changes. Mark completed only after confirming the result. "
+            "Leave blocked or denied steps open and report them. Only the Current plan section "
+            "represents active work. Ignore obsolete plans in history or summaries. Never "
+            "resume unrelated work or store secrets in the plan."
+        )
     if tool_names and "SearchMemory" in tool_names:
         sections.append(
             "SearchMemory can look up explicitly saved project notes, not prior chats. "

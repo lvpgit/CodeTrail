@@ -98,20 +98,27 @@ def test_unknown_version_is_rejected(store, tmp_path):
         store.latest(tmp_path)
 
 
-def test_v1_snapshot_loads_and_next_save_upgrades_with_summary(store, tmp_path):
+@pytest.mark.parametrize("version", [1, 2])
+def test_old_snapshot_loads_and_next_save_upgrades_with_plan(store, tmp_path, version):
     state = state_for()
     store.save("old", state, tmp_path, "model")
     legacy = state.to_dict()
-    del legacy["context_summary"]
+    del legacy["todos"]
+    if version == 1:
+        del legacy["context_summary"]
     with sqlite3.connect(store.path) as db:
-        db.execute("UPDATE sessions SET schema_version = 1, state_json = ?", (json.dumps(legacy),))
+        db.execute(
+            "UPDATE sessions SET schema_version = ?, state_json = ?", (version, json.dumps(legacy)),
+        )
     loaded = store.load("old", tmp_path)
     assert loaded.state.context_summary == ""
+    assert loaded.state.todos == []
+    loaded.state.todos = [{"content": "Run tests", "status": "pending"}]
     loaded.state.context_summary = "Completed first task; tests not run."
     store.save("old", loaded.state, tmp_path, "model", loaded.revision)
     assert store.load("old", tmp_path).state == loaded.state
     with sqlite3.connect(store.path) as db:
-        assert db.execute("SELECT schema_version FROM sessions").fetchone()[0] == 2
+        assert db.execute("SELECT schema_version FROM sessions").fetchone()[0] == 3
 
 
 @pytest.mark.parametrize("summary", [None, [], {}, 1])
@@ -150,7 +157,9 @@ def test_state_export_excludes_credentials_and_keeps_client(settings, mock_regis
     client = agent.client
     agent.restore_state(state_for())
     snapshot = agent.export_state()
-    assert set(snapshot.to_dict()) == {"messages", "turn_count", "usage", "context_summary"}
+    assert set(snapshot.to_dict()) == {
+        "messages", "turn_count", "usage", "context_summary", "todos",
+    }
     assert settings.api_key not in json.dumps(snapshot.to_dict())
     snapshot.messages.clear()
     assert len(agent.messages) == 2

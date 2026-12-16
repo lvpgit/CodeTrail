@@ -35,6 +35,7 @@ from codetrail.agent import Agent, AgentCallbacks
 from codetrail.config import Settings
 from codetrail.memory_commands import describe, handle_memory_command
 from codetrail.memory_store import Memory, MemoryStore, MemoryStoreError
+from codetrail.planning import Plan
 from codetrail.session_state import SessionState
 from codetrail.session_store import SessionRecord, SessionStore, SessionStoreError
 from codetrail.skills import SkillCatalog, SkillError
@@ -105,6 +106,7 @@ _TOOL_STYLES: dict[str, str] = {
     "LoadSkill": "tool.read",
     "SearchMemory": "tool.read",
     "SaveMemory": "tool.write",
+    "TodoWrite": "tool.name",
     "Bash":    "tool.system",
     "Write":   "tool.write",
     "Edit":    "tool.write",
@@ -121,6 +123,7 @@ _TOOL_ICONS: dict[str, str] = {
     "LoadSkill": "📖",
     "SearchMemory": "🔎",
     "SaveMemory": "📝",
+    "TodoWrite": "📋",
     "Bash":    "⚡",
     "Write":   "✏️ ",
     "Edit":    "🔧",
@@ -141,6 +144,8 @@ def _tool_icon(name: str) -> str:
 
 def _format_tool_summary(tool_name: str, input_data: dict[str, Any]) -> str:
     """根据 tool_name 和 input_data 生成便于阅读的单行调用摘要，通常不超过约 100 个字符。"""
+    if tool_name == "TodoWrite":
+        return ""  # 等校验成功后再展示清单
     if tool_name in ("SaveMemory", "SearchMemory"):
         return "project memory"
     if tool_name == "LoadSkill":
@@ -158,6 +163,22 @@ def _format_tool_summary(tool_name: str, input_data: dict[str, Any]) -> str:
     if tool_name == "Task":
         return input_data.get("description", input_data.get("prompt", ""))[:80]
     return str(input_data)[:100]
+
+
+def _show_plan(console: Console, plan: Plan) -> None:
+    """展示当前会话的计划。每行任务都按普通文本输出。"""
+    if not plan.todos:
+        console.print("当前会话暂无任务计划。", style="muted")
+        return
+    markers = {
+        "completed": ("✓", "success"),
+        "in_progress": ("→", "bold cyan"),
+        "pending": ("○", "muted"),
+    }
+    console.print(f"任务计划 · 已完成 {plan.completed}/{len(plan.todos)}", style="info")
+    for item in plan.todos:
+        marker, style = markers[item["status"]]
+        console.print(Text(f"  {marker}  {item['content']}", style=style))
 
 
 def _show_skills(console: Console, skills: SkillCatalog) -> None:
@@ -234,6 +255,12 @@ def _trace_timeline(steps: list[tuple[int, dict]]) -> Table:
         if kind == "tool":
             label = "工具未执行" if status in ("denied", "unknown") else "工具执行"
             details = f"{data['name']}  {details}".rstrip()
+            if data["name"] == "TodoWrite" and status == "ok":
+                label = "计划更新"
+                details = (
+                    f"TodoWrite  已完成 {data['completed']}/{data['total']}  "
+                    f"进行中 {data['in_progress']}  待办 {data['pending']}"
+                )
         table.add_row(
             str(start), Text(indent + label, style="bold magenta" if kind == "tool" else ""),
             Text(status), str(duration), Text(details),
@@ -390,7 +417,7 @@ class REPL:
         self.settings = settings
         self._json_cfg = json_cfg          # 已加载的 CodeTrailConfig，可能为 None
         self.console = Console(theme=THEME, highlight=True)
-        self._streaming_text: str = ""
+        self._reset_stream()
 
         # ---- 创建工具注册表 ----
         self.registry = create_tool_registry()
@@ -497,13 +524,8 @@ class REPL:
                         break
                     continue
 
-                # ---- 回答前的分隔线 ----
-                self.console.print(
-                    Rule(style="muted"),
-                )
-
                 # ---- 运行 Agent ----
-                self._streaming_text = "" #(执行过程中会逐步拼接上来，只是作为一个临时变量，最终结果还是通过回调函数显示在终端的)
+                self._reset_stream()
                 self._session_dirty = True
                 self._session_incomplete = True
                 try:
@@ -524,9 +546,9 @@ class REPL:
                 self._save_session()
 
                 # 没有流式文本时，将最终结果作为 Markdown 渲染。
-                if not self._streaming_text and result:
+                if not self._has_streamed_text and result:
                     self._render_markdown(result)
-                elif self._streaming_text:
+                elif self._has_streamed_text:
                     # 流式文本后补充换行。
                     self.console.print()
 
@@ -573,9 +595,11 @@ class REPL:
         self._session_revision = record.revision
         self._session_dirty = False
         self._session_incomplete = False
-        self._streaming_text = ""
+        self._reset_stream()
         self._show_session(record)
         self._show_history()
+        if self.agent.plan.active:
+            _show_plan(self.console, self.agent.plan)
 
     def _show_history(self, show_all: bool = False) -> None:
         """仅展示内存中的历史记录，不调用模型、工具或存储层。
@@ -633,6 +657,8 @@ class REPL:
                         f"\nRecorded tool call: {block['name']} ({block['id']})",
                         style="muted", markup=False,
                     )
+                    if block["name"] == "TodoWrite" and not show_all:
+                        continue  # 默认回顾时跳过旧版本的计划正文
                     arguments = json.dumps(block["input"], ensure_ascii=False)
                     self.console.print(preview(arguments, 500), markup=False, highlight=False)
                 elif kind == "tool_result":
@@ -829,6 +855,23 @@ class REPL:
             self._list_sessions()
             return False
 
+        if command == "/plan":
+            if len(parts) == 1:
+                _show_plan(self.console, self.agent.plan)
+            elif parts[1].lower() != "clear":
+                self.console.print("Usage: /plan [clear]", style="warning", markup=False)
+            elif self._session_incomplete:
+                self._report_unsaved_turn()
+            elif self.agent.plan.todos:
+                # 先保存副本。版本冲突时保留当前计划和消息。
+                state = self.agent.export_state()
+                state.todos.clear()
+                if self._save_session(state):
+                    self.console.print("已清空任务计划，保留会话历史。", style="success")
+            else:
+                _show_plan(self.console, self.agent.plan)
+            return False
+
         if command == "/history":
             arg = parts[1].strip().lower() if len(parts) > 1 else ""
             if arg not in ("", "all"):
@@ -896,6 +939,7 @@ class REPL:
             ("/clear",          "Clear and save the current session (including usage)"),
             ("/compact",        "Summarize older context using the current model (API call)"),
             ("/usage",          "Display cumulative token usage statistics"),
+            ("/plan [clear]",   "Show or clear the current session's task plan"),
             ("/trace [list|ID]", "Show the latest task, recent traces or one trace by ID"),
             ("/mcp",            "Show MCP connection status and tool names"),
             ("/memory [help]",  "List project memories or show search/add/update/delete syntax"),
@@ -1166,21 +1210,53 @@ class REPL:
     # 流式展示回调
     # ------------------------------------------------------------------
 
+    def _reset_stream(self) -> None:
+        """每轮只跟踪展示状态。完整回复由 Agent 保存。"""
+        self._stream_section: str | None = None
+        self._line_start = True
+        self._has_streamed_text = False
+
+    def _end_stream_section(self) -> None:
+        """切换到下一段、工具或统计行前补齐缺失的换行。"""
+        if not self._line_start:
+            self.console.print()
+        self._line_start = True
+        self._stream_section = None
+
     def _on_text(self, text: str) -> None:
-        """将模型的流式文本 text 直接写入 stdout 并刷新，实现实时显示；每块可能是单字符或多词。"""
-        self._streaming_text += text
-        sys.stdout.write(text)
-        sys.stdout.flush()
+        """正式回答保留原文和缩进。只在首个非空片段到达时显示标题。"""
+        if not text:
+            return
+        if self._stream_section != "answer":
+            self._end_stream_section()
+            self.console.print(Rule(Text("回答", style="bold cyan"), style="cyan", align="left"))
+            self._stream_section = "answer"
+        self._has_streamed_text = True
+        self.console.file.write(text)
+        self.console.file.flush()
+        self._line_start = text.endswith("\n")
 
     def _on_thinking(self, text: str) -> None:
-        """使用弱化样式显示模型的扩展思考片段 text，与正式回答区分。"""
-        self.console.print(f"[muted]{text}[/]", end="")
+        """按行给思考内容加竖线。流式片段可能从一行中间开始。"""
+        if not text:
+            return
+        if self._stream_section != "thinking":
+            self._end_stream_section()
+            self.console.print(Rule(
+                Text("思考", style="bold grey70"), style="muted", characters="┄", align="left",
+            ))
+            self._stream_section = "thinking"
+        prefix = "│ " if self._line_start else ""
+        body = prefix + "│ ".join(text.splitlines(keepends=True))
+        self.console.print(Text(body, style="muted"), end="", soft_wrap=True)
+        self._line_start = text.endswith("\n")
 
     def _on_tool_start(self, tool_name: str, input_data: dict[str, Any]) -> None:
         """显示工具开始执行的图标、名称和输入摘要，写工具使用提示色。
 
         Task 的流式开始事件被抑制，进入此回调时已完成权限判断，input_data 为完整参数。
         """
+        self._end_stream_section()
         icon    = _tool_icon(tool_name)
         style   = _tool_style(tool_name)
         summary = _format_tool_summary(tool_name, input_data)
@@ -1209,6 +1285,8 @@ class REPL:
             _show_memory_result(self.console, tool_name, result)
         elif tool_name == "LoadSkill":
             _show_skill_result(self.console, result)
+        elif tool_name == "TodoWrite" and not result.is_error:
+            _show_plan(self.console, self.agent.plan)
         elif result.is_error:
             # 显示错误的完整第一行。
             first_line = result.output.split("\n")[0][:200]
@@ -1496,6 +1574,7 @@ class REPL:
         输入返回后继续判断：y/yes/回车返回 True，a/always 还会开启后续自动批准，
         其他输入、EOF 或键盘中断返回 False。本函数只确认权限，不执行工具。
         """
+        self._end_stream_section()
         if tool_name == "Task":
             # 为创建子 Agent 显示专门的权限面板。
             agent_type  = input_data.get("agent_type", "general-purpose")
@@ -1599,10 +1678,12 @@ class REPL:
         ]
         if usage.cache_read_tokens:
             parts.append(f"↑cache {usage.cache_read_tokens:,}")
+        if self.agent.plan.active:
+            plan = self.agent.plan
+            parts.append(f"计划 {plan.completed}/{len(plan.todos)}")
         parts.append(f"turn {turns}")
 
-        # 流式输出可能没有末尾换行，先结束当前行再显示统计分隔线。
-        self.console.print()
+        self._end_stream_section()
         self.console.print(
             Rule(f" {' │ '.join(parts)} ", style="muted", align="right")
         )
@@ -1709,6 +1790,9 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
     if command and command[0].lower() == "/trace":
         _show_trace(console, trace_store, command[1] if len(command) > 1 else "")
         return ""
+    if command and command[0].lower() == "/plan":
+        console.print("单次任务不加载会话。请在交互模式中使用 /plan。", style="info")
+        return ""
     memory_store = MemoryStore(Path.home() / ".codetrail" / "sessions.db", settings.working_dir)
     if command and command[0].lower() == "/memory":
         await handle_memory_command(prompt, memory_store, console)
@@ -1744,6 +1828,8 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
             _show_memory_result(console, name, result)
         elif name == "LoadSkill":
             _show_skill_result(console, result)
+        elif name == "TodoWrite" and not result.is_error:
+            _show_plan(console, agent.plan)
         elif result.is_error:
             console.print(f"  [tool.err]✗  {result.output[:120]}[/]")
         else:
