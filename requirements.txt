@@ -1,1 +1,9 @@
-pygame>=2.0.0
+# CodeTrail 运行依赖，与 pyproject.toml 中的 project.dependencies 保持一致。
+# 在项目根目录执行 python -m pip install -e ".[dev]" 可同时安装 CLI 和开发工具。
+anthropic>=0.40.0
+rich>=13.0
+prompt-toolkit>=3.0
+click>=8.0
+mcp>=2.3,<3
+httpx2>=2.10.0
+PyYAML>=6.0,<7

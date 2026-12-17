@@ -1,12 +1,10 @@
-# CodeTrail
+# ![CodeTrail](pic/codetrail.svg)
 
 CodeTrail 是一款用 Python 开发的终端编程 Agent。你可以在项目目录中用自然语言提出任务，让它查找代码、修改文件、运行测试，并根据执行结果继续排查问题。
 
-例如，在这个仓库里可以交给它这样一个任务。
+![CodeTrail 终端演示：列出计划，复现加法测试失败，修复运算符并重新运行 pytest](pic/codetrail-demo.gif)
 
-> 项目原来用 pytest，现在改用 unittest。请检查长期记忆的更新逻辑，看看哪些情况下会同时保留两条互相冲突的约定。先给出代码依据，等我确认后再补充回归测试。
-
-CodeTrail 会把可用工具及其参数格式交给模型。模型提出调用后，程序检查权限、执行工具，再把结果交回模型。你可以在终端查看调用过程、审阅文件改动和决定是否允许执行命令。
+上图节选了一次 `/verify` 任务的终端输出和代码差异。演示使用预设的模型回复，在临时项目中实际修改文件并运行了两次 pytest。第一次测试失败，修复后复测通过。
 
 [快速开始](#快速开始) · [日常使用](#日常使用) · [会话与记忆](#会话与记忆) · [Skill 与 MCP](#skill-与-mcp) · [配置参考](#配置参考) · [开发与测试](#开发与测试)
 
@@ -17,6 +15,8 @@ CodeTrail 会把可用工具及其参数格式交给模型。模型提出调用�
 ### 1. 安装
 
 在项目根目录打开终端。以下命令创建虚拟环境，并安装当前项目及开发依赖。只运行程序时可以将 `pip install -e ".[dev]"` 换成 `pip install -e .`。
+
+如果只需要安装运行依赖，可以在激活虚拟环境后执行 `python -m pip install -r requirements.txt`。要使用 `codetrail` 命令，请按下方步骤安装项目，安装时会一并处理依赖。
 
 **Windows PowerShell**
 
@@ -67,8 +67,11 @@ test -e .env || cp .env.example .env
 
 ### 执行编程任务
 
+CodeTrail 会把可用工具及其参数格式交给模型。模型提出调用后，程序检查权限、执行工具，再把结果交回模型。你可以在终端查看调用过程、审阅文件改动和决定是否允许执行命令。
+
 | 你可以这样说 | CodeTrail 可使用的能力 |
 |---|---|
+| 项目原来用 pytest，现在改用 unittest。检查长期记忆的更新逻辑，先给出代码依据，等我确认后再补充回归测试 | 搜索相关代码、读取实现并在修改前等待确认 |
 | 找出所有调用 `restore_state` 的位置，解释会话在哪里恢复 | `Glob`、`Grep` 和 `Read` 查找、读取相关代码 |
 | 修复这个函数的边界条件，运行已有测试并报告失败原因 | `Edit` 修改指定片段，`Bash` 运行测试并返回输出 |
 | 先列计划，再分步排查、修改和验证，每完成一步更新进度 | `TodoWrite` 创建或调整当前会话的任务清单 |
@@ -251,6 +254,31 @@ python -m pytest tests/unit/test_session_store.py tests/unit/test_history_compac
 
 运行完整测试使用 `python -m pytest tests -q`。部分集成测试会创建本地进程、监听本机临时端口或检查进程退出，需要相应的系统权限。
 
-## 许可证
+<details>
+<summary>第三方代码版权与许可声明</summary>
 
-[MIT License](LICENSE)
+```text
+MIT License
+
+Copyright (c) 2025 nanobot contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+</details>

@@ -18,6 +18,7 @@ dependencies = [
     "prompt-toolkit>=3.0",
     "click>=8.0",
     "mcp>=2.3,<3",
+    "httpx2>=2.10.0",
     "PyYAML>=6.0,<7",
 ]
 
