@@ -218,11 +218,16 @@ def _trace_reply(data: dict) -> str:
 
 
 def _trace_timeline(steps: list[tuple[int, dict]]) -> Table:
-    """同一次模型调用分两行展示。耗时只在请求行显示一次。"""
+    """把执行轨迹排成表格，让用户按时间查看模型请求、工具执行和验证结果。
+
+    一次模型调用拆成请求和回复两行，耗时只显示一次。运行 pytest 的工具行
+    会列出退出码和累计失败次数，方便对照纠错前后的结果。
+    """
     table = Table("+ms", "步骤", "状态", "耗时 ms", "详情", box=None)
     labels = {
         "prepare": "准备上下文", "memory": "记忆检索", "approval": "人工审批",
         "summary": "生成摘要", "preview": "输出预览", "subagent": "子任务",
+        "correction": "纠错反馈",
     }
     roles = {"main": "主 Agent", "subagent": "子 Agent", "summary": "上下文摘要"}
     number = 0
@@ -253,8 +258,14 @@ def _trace_timeline(steps: list[tuple[int, dict]]) -> Table:
         label = labels.get(kind, kind)
         details = " ".join(f"{k}={v}" for k, v in data.items() if k not in ("name", "call_id"))
         if kind == "tool":
-            label = "工具未执行" if status in ("denied", "unknown") else "工具执行"
+            label = "工具未执行" if status in ("denied", "unknown", "skipped") else "工具执行"
             details = f"{data['name']}  {details}".rstrip()
+            if "attempt" in data and "verification" in data:
+                label = "测试验证"
+                details = (
+                    f"pytest 第 {data['attempt']} 次 · {data['verification']} · "
+                    f"退出码 {data.get('exit_code', '-')} · 累计失败 {data['failures']}"
+                )
             if data["name"] == "TodoWrite" and status == "ok":
                 label = "计划更新"
                 details = (
@@ -297,7 +308,7 @@ def _show_trace(console: Console, store: TraceStore, arg: str) -> None:
     steps = list(_trace_steps(root))
     models = [s["data"] for _, s in steps if s["kind"] == "model"]
     tools = [s["status"] for _, s in steps if s["kind"] == "tool"]
-    executed = sum(status not in ("unknown", "denied") for status in tools)
+    executed = sum(status not in ("unknown", "denied", "skipped") for status in tools)
     summaries = sum(s["kind"] == "summary" and s["status"] == "ok" for _, s in steps)
     previews = sum(s["kind"] == "preview" for _, s in steps)
     reason = root["data"].get("error", root["status"])
@@ -311,6 +322,12 @@ def _show_trace(console: Console, store: TraceStore, arg: str) -> None:
         f"{summaries} summaries · {previews} previews",
         markup=False,
     )
+    if "verification" in root["data"]:
+        data = root["data"]
+        console.print(
+            f"pytest 验证 · {data['verification']} · 执行 {data['attempts']} 次 · "
+            f"失败 {data['failures']} 次", markup=False,
+        )
     if steps:
         console.print(_trace_timeline(steps))
 
@@ -444,6 +461,7 @@ class REPL:
             ask_user=self._ask_user_callback,
             confirm_memory=self._confirm_memory,
             on_memory_warning=lambda text: self.console.print(text, style="warning", markup=False),
+            on_verification=self._on_verification,
             on_turn_complete=self._on_turn_complete,
             on_compaction=lambda message: self.console.print(
                 f"\n{message}", style="info", markup=False,
@@ -512,7 +530,13 @@ class REPL:
                 # ---- 分发斜杠命令 ----
                 # /skill 是一条带任务的输入，先加载指南，再复用普通输入的保存和中断处理。
                 memory_query = user_input  # 只用用户输入检索，避免指南正文误触发召回。
-                if user_input.split(maxsplit=1)[0].lower() == "/skill":
+                command = user_input.split(maxsplit=1)[0].lower()
+                if command == "/verify":
+                    # 带任务的 /verify 继续交给 Agent.run() 判断验证要求，单独输入时只显示用法。
+                    if user_input.lower() == "/verify":
+                        self.console.print("用法 /verify <需要 pytest 验证的任务>", style="info")
+                        continue
+                elif command == "/skill":
                     try:
                         user_input = _expand_skill_command(user_input, self.agent.skills)
                     except SkillError as exc:
@@ -940,6 +964,7 @@ class REPL:
             ("/compact",        "Summarize older context using the current model (API call)"),
             ("/usage",          "Display cumulative token usage statistics"),
             ("/plan [clear]",   "Show or clear the current session's task plan"),
+            ("/verify <task>",  "Require a passing pytest run before reporting completion"),
             ("/trace [list|ID]", "Show the latest task, recent traces or one trace by ID"),
             ("/mcp",            "Show MCP connection status and tool names"),
             ("/memory [help]",  "List project memories or show search/add/update/delete syntax"),
@@ -1211,7 +1236,7 @@ class REPL:
     # ------------------------------------------------------------------
 
     def _reset_stream(self) -> None:
-        """每轮只跟踪展示状态。完整回复由 Agent 保存。"""
+        """新一轮对话或切换会话时，清除上一段的标题、换行和正文显示标记。"""
         self._stream_section: str | None = None
         self._line_start = True
         self._has_streamed_text = False
@@ -1250,6 +1275,11 @@ class REPL:
         body = prefix + "│ ".join(text.splitlines(keepends=True))
         self.console.print(Text(body, style="muted"), end="", soft_wrap=True)
         self._line_start = text.endswith("\n")
+
+    def _on_verification(self, message: str) -> None:
+        """结束当前输出段，在新行显示测试失败或需要补验的提示，避免和模型答复混在一起。"""
+        self._end_stream_section()
+        self.console.print(message, style="warning", markup=False)
 
     def _on_tool_start(self, tool_name: str, input_data: dict[str, Any]) -> None:
         """显示工具开始执行的图标、名称和输入摘要，写工具使用提示色。
@@ -1786,6 +1816,9 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
     """
     console = Console(theme=THEME)
     command = prompt.strip().split(maxsplit=1)
+    if len(command) == 1 and command[0].lower() == "/verify":
+        console.print("用法 /verify <需要 pytest 验证的任务>", style="info")
+        return ""
     trace_store = TraceStore(Path.home() / ".codetrail" / "traces.db", settings.working_dir)
     if command and command[0].lower() == "/trace":
         _show_trace(console, trace_store, command[1] if len(command) > 1 else "")
@@ -1851,6 +1884,7 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
         ),
         on_sub_agent_progress=on_sub_agent_progress,
         on_memory_warning=lambda text: console.print(text, style="warning", markup=False),
+        on_verification=lambda text: console.print(text, style="warning", markup=False),
     )
 
     agent = Agent(settings, registry, callbacks, memory_store=memory_store)

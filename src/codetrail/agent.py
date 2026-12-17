@@ -47,6 +47,7 @@ from codetrail.tools.memory_tool import ConfirmMemory, SaveMemoryTool, SearchMem
 from codetrail.tools.skill_tool import LoadSkillTool
 from codetrail.tools.todo_tool import TodoWriteTool
 from codetrail.tracing import annotate, span, wait_for_approval
+from codetrail.verification import Verification, requires_pytest
 
 logger = logging.getLogger("codetrail")
 
@@ -135,6 +136,8 @@ class AgentCallbacks:
     on_sub_agent_tool_end: Callable[[str, ToolResult], None] | None = None
     confirm_memory: ConfirmMemory | None = None
     on_memory_warning: Callable[[str], None] | None = None
+    # 在终端提示用户测试失败或模型遗漏了验证。给模型的反馈由 Verification.context() 生成。
+    on_verification: Callable[[str], None] | None = None
 
 
 # ============================================================================
@@ -155,13 +158,16 @@ class Agent:
         *,
         memory_store: MemoryStore | None = None,
     ) -> None:
+        """为一次会话准备模型客户端、工具和消息历史，并绑定终端回调。"""
         self.settings = settings
         self.registry = registry
         self.skills = SkillCatalog(settings.working_dir)
         self.callbacks = callbacks or AgentCallbacks()
-        # 计划属于主 Agent。更新只改变会话状态。多次更新按写工具顺序执行。
+        # 把同一份计划和验证记录交给 TodoWrite。工具能看到刚才的测试结果，
+        # 主循环也能立即看到工具写入的最新进度。
         self.plan = Plan()
-        self.registry.register(TodoWriteTool(self.plan))
+        self.verification = Verification()
+        self.registry.register(TodoWriteTool(self.plan, self.verification))
         self.memory_store = memory_store
         if memory_store is not None:
             if memory_store.workspace != workspace_key(settings.working_dir):
@@ -236,7 +242,9 @@ class Agent:
         if not matches:
             return system
         # 首次主请求能放下时只使用余量，避免仅因召回记忆而额外调用摘要模型。
-        combined = with_summary(system + self.plan.context(), self.context_summary)
+        combined = with_summary(
+            system + self.verification.context() + self.plan.context(), self.context_summary,
+        )
         used = estimate_context(self.messages, combined, tools, self.settings.max_tokens)
         if used > self.settings.context_budget and self.settings.auto_compact:
             # 历史本来就需压缩，先确保当前输入能放下，再由 _prepare_context 校验全部内容。
@@ -248,15 +256,14 @@ class Agent:
         )
 
     async def run(self, user_input: str, *, memory_query: str | None = None) -> str:
-        """执行用户的一次请求，把过程中产生的消息留在 Agent 中，并返回最后的回答文本。
+        """处理一条用户输入。反复请求模型、执行工具并回传结果，最后返回给用户的答复。
 
-        memory_query 可传入展开 Skill 前的用户原话，默认直接使用 user_input 检索项目记忆。
-        先追加 user_input，再循环请求模型；模型要求使用工具时执行工具、记录结果，
-        然后继续请求。每次请求前检查预算，必要时摘要旧消息。实时输出通过回调交给 UI。
+        user_input 是发给模型的任务。使用 Skill 时，memory_query 保留用户原话，
+        用来检索记忆和判断用户是否要求测试通过，避免技能指南里的示例触发验证。
 
-        模型不再请求工具时结束，包括正常完成和输出达到上限；当前不会自动续写。
-        达到 max_turns 时返回带停止标记的部分结果；没有完整响应时返回错误文本。
-        API 或预算异常向外抛出。本函数不保存数据库，也不回滚已产生的消息或文件修改。
+        若本次任务必须通过测试，模型提前给出答案时，程序最多提醒它补验一次。
+        停止时仍未通过验证，就返回程序根据实际结果生成的说明。
+        会话保存由调用方负责。API 或预算异常会向外抛出，已写入的文件会保留。
         """
         self.messages.append(make_user_message(user_input))
 
@@ -265,6 +272,9 @@ class Agent:
             tool_schemas = tools_to_api_schema(self.registry.all_tools)
             preparation.data["tools"] = len(tool_schemas)
         query = user_input if memory_query is None else memory_query
+        # 一次 run() 对应一条用户输入。把重置放在循环外，才能跨多次模型请求累计失败次数。
+        check = self.verification
+        check.start(query, requires_pytest(query, self.settings.working_dir))
         if self.memory_store is not None:
             with span("memory"):
                 base_system = await self._recall_memories(query, base_system, tool_schemas)
@@ -273,16 +283,23 @@ class Agent:
         memory_writes: list[bool] = []
 
         final_text = ""
+        stop_notice = ""
         turns = 0
 
         def relay(event: StreamEvent) -> None:
-            # 明确要求记忆时，先核对结果再展示答复，避免提前打印“已经记住”。
-            if not (verify_memory and event.type == "text"):
-                self._relay_stream_event(event)
+            """把可以立即显示的片段交给终端，避免核实前就打印“已经记住”或“测试通过”。"""
+            if event.type == "text" and (verify_memory or check.pending):
+                return
+            if event.type == "tool_use_start" and check.required:
+                return  # 等审批和本批次停止条件判断完毕后再显示实际执行的工具。
+            self._relay_stream_event(event)
 
         while turns < self.settings.max_turns:
-            # 请求可能使用工具输出预览，后续回复仍追加到原始消息列表。
-            system_prompt, request_messages = await self._prepare_context(base_system, tool_schemas)
+            # 每次都读取最新状态。上次 pytest 失败时，报错在 messages 里，
+            # check.context() 会提醒模型根据报错修复，并按原范围复测。
+            system_prompt, request_messages = await self._prepare_context(
+                base_system + check.context(), tool_schemas,
+            )
             turns += 1
             self._turn_count += 1
 
@@ -294,6 +311,24 @@ class Agent:
             if response is None:
                 annotate(status="no_response")
                 final_text = "[Error: no response from API]"
+                stop_notice = "模型未返回完整响应。"
+                break
+
+            if check.pending and not response.has_tool_use:
+                # 模型想结束任务，但测试还没通过。若还能提醒一次，跳过下面写历史的代码。
+                # 下一次请求复用原来的消息，check.context() 会根据 reminded 加上补验提示。
+                if (
+                    not check.reminded and response.stop_reason == "end_turn"
+                    and turns < self.settings.max_turns
+                ):
+                    check.reminded = True
+                    self._verification_notice("缺少有效的测试结果，已提醒模型补充验证。")
+                    continue
+                if response.stop_reason == "max_tokens":
+                    stop_notice = "模型输出达到上限。"
+                elif turns == self.settings.max_turns:
+                    stop_notice = "本轮已达到模型调用次数上限。"
+                annotate(status="unverified")
                 break
 
             if verify_memory and not response.has_tool_use and not response.tool_uses:
@@ -311,9 +346,18 @@ class Agent:
                 annotate(status=response.stop_reason)
                 break
 
-            # ---- 执行模型请求的工具 ----
+            # 只在这批工具产生新的测试失败时提示用户，避免模型每读一次文件就重复提示。
+            previous_failures = check.failures
             tool_results = await self._execute_tools(response.tool_uses)
             self.messages.append(make_tool_result_message(tool_results))
+            if check.stopped:
+                annotate(status="denied" if check.status == "denied" else "verification_limit")
+                break
+            if (
+                check.pending and check.failures > previous_failures
+                and turns < self.settings.max_turns
+            ):
+                self._verification_notice("测试未通过，已将失败信息交给模型分析。")
             for call, result in zip(response.tool_uses, tool_results, strict=True):
                 if call.name == "SaveMemory":
                     memory_writes.append(not result["is_error"])
@@ -328,6 +372,7 @@ class Agent:
             # 部分结果，沿用 extractPartialResult 的思路。
             # ----------------------------------------------------------------
             annotate(status="max_turns")
+            stop_notice = "本轮已达到模型调用次数上限。"
             logger.warning(
                 "Agent hit the %d-turn limit without a final end_turn response",
                 self.settings.max_turns,
@@ -346,6 +391,17 @@ class Agent:
                     f"with no recoverable output."
                 )
 
+        if check.required:
+            annotate(verification=check.status, attempts=check.attempts, failures=check.failures)
+        if check.pending:
+            # 终端、会话历史和 run() 的调用方都应得到同一份未通过说明。
+            final_text = stop_notice + check.report()
+            self.messages.append({
+                "role": "assistant", "content": [{"type": "text", "text": final_text}],
+            })
+            if self.callbacks.on_text:
+                self.callbacks.on_text(final_text)
+
         # ---- 通知界面本次任务结束 ----
         if self.callbacks.on_turn_complete:
             self.callbacks.on_turn_complete(
@@ -354,6 +410,15 @@ class Agent:
             )
 
         return final_text
+
+    def _verification_notice(self, message: str) -> None:
+        """在 /trace 中记下触发纠错的原因，并通知终端显示提示。
+
+        真正发给模型的测试输出和纠错要求，会在主循环准备下一次请求时一起送出。
+        """
+        with span("correction", reason=self.verification.status):
+            if self.callbacks.on_verification:
+                self.callbacks.on_verification(message)
 
     async def _verified_memory_reply(
         self, query: str, response: AssistantResponse, writes: list[bool],
@@ -468,12 +533,10 @@ class Agent:
     async def _run_single_tool(
         self, tu: ToolUseBlock
     ) -> dict[str, Any]:
-        """按 tu 中的名称找到工具，确认权限后执行，并把输出包装成 tool_result。
+        """为一次工具调用记录耗时和执行状态，再把工具结果交回调度循环。
 
-        自动批准模式、只读工具和 SAFE_TOOLS 不询问用户；其他工具在配置了审核回调时，
-        await 该回调等待批准。用户拒绝或工具不存在时直接返回错误结果，不执行工具。
-        MCP 工具在非自动批准模式下若缺少审核回调，也直接拒绝执行。
-        返回的 tool_use_id 对应本次调用；结果稍后由 run() 加入消息历史。
+        如果 _dispatch_tool() 已标明用户拒绝、工具不存在或跳过执行，就保留具体原因。
+        其他执行失败统一记为 error。
         """
         # 工具和刚结束的模型调用是同级节点。调度期间的审批挂在工具下。
         with span("tool", name=tu.name, call_id=tu.id) as step:
@@ -483,6 +546,18 @@ class Agent:
             return result
 
     async def _dispatch_tool(self, tu: ToolUseBlock) -> dict[str, Any]:
+        """按模型提供的名称查找工具，处理审批，执行工具并返回配对的 tool_result。
+
+        只读工具、SAFE_TOOLS 和自动批准模式可跳过常规审批。用户拒绝时返回错误结果。
+        工具执行后先更新验证状态，再把结果交给终端和模型。
+        """
+        if self.verification.stopped:
+            # 同一批次剩余的调用仍需按 ID 配对返回，但不再执行。
+            annotate(status="skipped")
+            return {
+                "type": "tool_result", "tool_use_id": tu.id,
+                "content": "Verification stopped. Tool not executed.", "is_error": True,
+            }
         tool = self.registry.get(tu.name)
         if not tool:
             annotate(status="unknown")
@@ -510,6 +585,10 @@ class Agent:
                     self.callbacks.ask_permission(tu.name, _tool_use_summary(tu), tu.input)
                 )
                 if not allowed:
+                    # 强制验证任务遇到拒绝就停止。普通任务仍把拒绝结果交给模型决定下一步。
+                    if self.verification.required:
+                        self.verification.status = "denied"
+                        annotate(verification="denied")
                     return {
                         "type": "tool_result",
                         "tool_use_id": tu.id,
@@ -530,6 +609,8 @@ class Agent:
 
         # ---- 执行工具 ----
         result = await tool.execute(tu.input, self.settings.working_dir)
+        # 每个工具执行完就更新，确保同一批次里排在 Bash 后面的 TodoWrite 能读到测试结果。
+        self.verification.observe(tu.name, tu.input, result)
 
         # ---- 通知界面工具完成 ----
         if self.callbacks.on_tool_end:

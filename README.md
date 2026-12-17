@@ -98,6 +98,14 @@ codetrail --help
 
 输入 `/plan` 查看当前清单，`/plan clear` 只清空计划。未完成的计划随会话恢复，压缩历史后仍会提供给主模型。恢复后需要用户继续发起任务。清单进度由模型报告，核实修改和测试结果时可结合 `/trace` 与实际工具输出。
 
+### 要求修复后通过测试
+
+在 Python 项目中输入 `/verify 修复加法函数，确保所有测试通过`。也可以直接说“修复加法函数，确保现有测试全部通过”。自然语言只识别部分明确要求测试通过的说法，需要确定启用时用 `/verify`。
+
+主 Agent 通过 Bash 单独执行 `python -m pytest -q` 等命令。程序检查退出码和测试范围，失败时把输出交给模型分析、修改和复测。缺少有效结果时不能把整份计划标为完成。测试通过后再修改文件，需要复测。单次任务累计验证失败 3 次或用户拒绝操作时停止，保留已经发生的改动。
+
+输入 `/trace` 查看每次验证的退出码和纠错反馈。当前只核实受支持的 pytest 命令，测试覆盖范围和未被测试的需求仍需单独确认。只想了解测试现状时，可以直接要求“只运行测试并报告结果，不要改代码”。
+
 ### 回看一次任务的执行轨迹
 
 在交互界面输入 `/trace` 查看当前工作目录最近一次任务的耗时、模型请求、Token 用量、工具执行和审批结果。`/trace list` 列出最近 10 条，`/trace 12` 查看编号为 12 的轨迹。查询只读本地数据，退出后也可以用 `codetrail -p "/trace"` 查看。
@@ -227,6 +235,7 @@ python -m codetrail --config mcp.http.example.json
 |---|---|
 | 上下文管理 | [交互边界](src/codetrail/history.py)、[预算与摘要](src/codetrail/compaction.py) |
 | 任务规划 | [清单状态和校验](src/codetrail/planning.py)、[TodoWrite 工具](src/codetrail/tools/todo_tool.py) |
+| 测试验证与自我纠错 | [验证条件与执行结果](src/codetrail/verification.py)、[主循环与反馈](src/codetrail/agent.py) |
 | 会话与记忆 | [状态校验](src/codetrail/session_state.py)、[会话存储](src/codetrail/session_store.py)、[记忆存储](src/codetrail/memory_store.py)、[记忆检索](src/codetrail/memory_retrieval.py) |
 | 扩展能力 | [Skill 目录](src/codetrail/skills.py)、[MCP 客户端](src/codetrail/mcp_client.py) |
 | 命令执行 | [进程启动、超时与清理](src/codetrail/tools/bash_tool.py) |
@@ -236,6 +245,7 @@ python -m codetrail --config mcp.http.example.json
 
 ```bash
 python -m pytest tests/unit/test_memory.py tests/unit/test_skills.py tests/unit/test_tracing.py tests/unit/test_planning.py -q
+python -m pytest tests/unit/test_verification.py tests/integration/test_verification.py -q
 python -m pytest tests/unit/test_session_store.py tests/unit/test_history_compaction.py tests/unit/test_compaction.py -q
 ```
 

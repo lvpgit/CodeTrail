@@ -130,6 +130,12 @@ def build_system_prompt(
     # ---- 可用工具名称，仅用于说明 ----
     if tool_names:
         sections.append("## Available Tools\n" + ", ".join(tool_names))
+    if tool_names and "Bash" in tool_names:
+        sections.append(
+            "Report the actual test command, scope and outcome. A failed test is feedback: "
+            "diagnose the failure, fix it within the user's scope and rerun the same tests. "
+            "If asked only to report failures, do not edit. Never retry a denied action."
+        )
     if tool_names and "TodoWrite" in tool_names:
         sections.append(
             "For complex multi-step requests or when asked to track progress, use TodoWrite "

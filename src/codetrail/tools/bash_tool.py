@@ -73,10 +73,10 @@ class BashTool(BaseTool):
     async def run(
         self, input_data: dict[str, Any], working_dir: Path
     ) -> ToolResult:
-        """检查危险模式后执行 input_data 中的 command。
+        """在工作目录中执行命令，返回标准输出、错误输出和进程退出码。
 
-        timeout 为可选秒数，working_dir 为执行目录。
-        返回包含输出和错误标记的 ToolResult；非零退出码标记为错误。
+        命令被拦截、启动失败或超时时，返回错误说明，退出码为空。
+        命令执行结束后直接读取进程退出码，验证逻辑无需从日志中猜测测试是否通过。
         """
         command: str = input_data["command"]
         timeout: int = input_data.get("timeout", 120)
@@ -119,6 +119,7 @@ class BashTool(BaseTool):
             return ToolResult(
                 truncate_output(output),
                 is_error=(proc.returncode != 0),
+                exit_code=proc.returncode,
             )
 
         except TimeoutError:
