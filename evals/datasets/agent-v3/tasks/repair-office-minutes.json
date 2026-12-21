@@ -1,0 +1,13 @@
+{
+  "kind": "python",
+  "prompt": "修改前先用 pytest 复现故障。修复 office_minutes(start, end, holidays)。起止为本地时间 YYYY-MM-DD HH:MM，holidays 是 YYYY-MM-DD 字符串集合。统计半开区间 [start,end) 覆盖的工作分钟数，仅计算周一至周五非节假日的 09:00–12:00 和 13:00–18:00。结束早于或等于开始时返回 0。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "office_minutes.py": "from datetime import datetime\n\n\ndef office_minutes(start, end, holidays):\n    return int((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() // 60)\n",
+    "test_public.py": "from office_minutes import office_minutes\n\n\ndef test_public_1():\n    assert office_minutes('2024-01-08 11:45','2024-01-08 13:05',set()) == 20\n"
+  },
+  "editable": [
+    "office_minutes.py"
+  ],
+  "hidden": "from office_minutes import office_minutes\n\n\ndef test_acceptance_1():\n    assert office_minutes('2024-01-05 17:59','2024-01-09 09:07',{'2024-01-08'}) == 8\n    assert office_minutes('2024-01-09 08:00','2024-01-09 19:00',set()) == 480\n\n\ndef test_acceptance_2():\n    assert office_minutes('2024-01-08 12:00','2024-01-08 13:00',set()) == 0\n    assert office_minutes('2024-01-09 10:00','2024-01-09 09:00',set()) == 0\n",
+  "reproduce": true
+}

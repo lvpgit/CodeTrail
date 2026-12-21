@@ -1,0 +1,11 @@
+{
+  "kind": "answer",
+  "prompt": "从 app.py 开始解析导入关系，找出最终使用的 TIMEOUT 秒数。只回复十进制整数。",
+  "files": {
+    "app.py": "from prod import TIMEOUT\n",
+    "defaults.py": "TIMEOUT = 5\n",
+    "prod.py": "from defaults import TIMEOUT as BASE\nTIMEOUT = BASE * 3\n",
+    "test_config.py": "TIMEOUT = 1\n"
+  },
+  "expected": "15"
+}

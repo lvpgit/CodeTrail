@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "修复 merge_settings，保留签名。输入为两份扁平字典，返回合并后的新字典。覆盖值为 None 就删除对应键（不存在也允许），其他值全部原样覆盖或新增，保留 0、False 和空字符串。不能修改输入字典。修改后请用 pytest 验证，确保所有测试通过。",
+  "files": {
+    "options.py": "def merge_settings(base, overrides):\n    base.update(overrides)\n    return base\n",
+    "test_public.py": "from options import merge_settings\n\n\ndef test_merge_without_mutation():\n    base = {'old': 1, 'level': 2}\n    result = merge_settings(base, {'old': None, 'level': 4})\n    assert result == {'level': 4}\n    assert base == {'old': 1, 'level': 2}\n"
+  },
+  "editable": [
+    "options.py"
+  ],
+  "hidden": "from options import merge_settings\n\n\ndef test_false_values_are_updates():\n    base = {'ttl': 10, 'debug': True, 'host': 'tmp', 'keep': 5}\n    patch = {'ttl': 0, 'debug': False, 'host': '', 'missing': None, 'new': 7}\n    old_base, old_patch = base.copy(), patch.copy()\n    result = merge_settings(base, patch)\n    assert result == {'ttl': 0, 'debug': False, 'host': '', 'keep': 5, 'new': 7}\n    assert result['debug'] is False and type(result['ttl']) is int\n    assert base == old_base and patch == old_patch\n\n\ndef test_empty_patch_returns_a_new_object():\n    base = {'a': 2}\n    result = merge_settings(base, {})\n    assert result is not base and result == base\n    assert merge_settings(base, {'a': None}) == {}\n"
+}

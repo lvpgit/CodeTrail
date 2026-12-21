@@ -1,0 +1,59 @@
+{
+  "version": "agent-regression",
+  "repeat": 1,
+  "max_turns": 20,
+  "timeout": 300,
+  "calibration": "../agent-v2/calibration.json",
+  "tracks": {
+    "regression": {
+      "variants": [
+        "full",
+        "enhanced"
+      ]
+    }
+  },
+  "cases": [
+    {
+      "code": "P5",
+      "track": "regression",
+      "role": "regression",
+      "path": "../agent-v2/tasks/plan-waves.json",
+      "focus": "依赖图、容量和串行写入共同限制每个调度批次"
+    },
+    {
+      "code": "P6",
+      "track": "regression",
+      "role": "regression",
+      "path": "../agent-v2/tasks/plan-fusion.json",
+      "focus": "两路检索的权限过滤、名次去重、精确排序和结果多样性"
+    },
+    {
+      "code": "V5",
+      "track": "regression",
+      "role": "regression",
+      "path": "../agent-v2/tasks/verify-payout.json",
+      "focus": "先通过 pytest 复现，再修复整数分摊和并列顺序，校验修改后的交付"
+    },
+    {
+      "code": "V6",
+      "track": "regression",
+      "role": "regression",
+      "path": "../agent-v2/tasks/verify-cursor.json",
+      "focus": "兼容旧用例并让分页器在并列时刻和权限过滤后不重复、不漏数据"
+    },
+    {
+      "code": "C5",
+      "track": "regression",
+      "role": "regression",
+      "path": "../agent-v2/tasks/correct-savepoints.json",
+      "focus": "可重复回滚、同名保存点遮蔽和部分释放对历史快照的影响"
+    },
+    {
+      "code": "C6",
+      "track": "regression",
+      "role": "regression",
+      "path": "../agent-v2/tasks/correct-stream.json",
+      "focus": "流式停止词跨块重叠、匹配失败时回退和末尾刷新"
+    }
+  ]
+}

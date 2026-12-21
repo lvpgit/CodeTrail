@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "完善 latency_report(rows, p)。rows 为 (服务名, 延迟毫秒) 列表，忽略延迟为 None 或负数的记录。p 是 1 到 100 的整数。按服务首条有效记录顺序返回 (服务名, 有效条数, 百分位延迟) 列表。百分位取升序中从 1 开始的第 ceil(p*n/100) 项，重复值参与计数。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "latency_report.py": "def latency_report(rows, p):\n    return [(s, 1, v) for s, v in rows]\n",
+    "test_public.py": "from latency_report import latency_report\n\n\ndef test_public_1():\n    assert latency_report([('api',5)], 95) == [('api',1,5)]\n"
+  },
+  "editable": [
+    "latency_report.py"
+  ],
+  "hidden": "from latency_report import latency_report\n\n\ndef test_acceptance_1():\n    rows = [('a',None), ('b',0), ('a',9), ('b',8), ('a',4), ('c',-1)]\n    assert latency_report(rows, 50) == [('b',2,0), ('a',2,4)]\n    assert latency_report(rows, 100) == [('b',2,8), ('a',2,9)]\n\n\ndef test_acceptance_2():\n    assert latency_report([('a',1),('a',1),('a',10)], 60) == [('a',3,1)]\n    assert latency_report([('x',-2)], 1) == []\n"
+}

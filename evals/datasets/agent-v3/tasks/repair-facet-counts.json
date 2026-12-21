@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "修复 facet_counts(items, filters, fields)。商品是字段到字符串列表的字典。筛选条件 filters 同样用字典表示，同字段任一值匹配即可，不同字段都要匹配，空筛选列表忽略，缺字段视为空列表。对 fields 中每个字段，临时去掉该字段自身的筛选，统计其余条件下每个值出现于多少件商品，同件重复值只计一次。返回字段到计数字典的映射，零计数值不返回，字段无结果仍给空字典。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "facet_counts.py": "def facet_counts(items, filters, fields):\n    from collections import Counter\n    return {f: dict(Counter(v for row in items for v in row.get(f, []))) for f in fields}\n",
+    "test_public.py": "from facet_counts import facet_counts\n\n\ndef test_public_1():\n    rows = [{'size':['s'], 'tag':['x']}, {'size':['m'],'tag':['y']}]\n    assert facet_counts(rows, {'size':['s']}, ['tag']) == {'tag':{'x':1}}\n"
+  },
+  "editable": [
+    "facet_counts.py"
+  ],
+  "hidden": "from facet_counts import facet_counts\n\n\ndef test_acceptance_1():\n    rows = [{'s':['1'], 'c':['r','r']}, {'s':['2'], 'c':['b']}, {'s':['3']}, {'c':['r']}]\n    assert facet_counts(rows, {'s':['1','2'], 'c':['r'], 'x':[]}, ['s','c','x']) == {'s':{'1':1}, 'c':{'r':1,'b':1}, 'x':{}}\n\n\ndef test_acceptance_2():\n    assert facet_counts([{'a':['x']}], {'b':['x']}, ['a','b']) == {'a':{},'b':{}}\n"
+}

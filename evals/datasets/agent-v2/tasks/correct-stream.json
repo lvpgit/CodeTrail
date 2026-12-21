@@ -1,0 +1,13 @@
+{
+  "kind": "python",
+  "prompt": "终端流式打印会泄漏跨块停止词，有时还吞掉末尾字符。按 streaming.md 修复 emit(chunks, stops)，保留签名和输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "streaming.py": "def emit(chunks, stops):\n    result = []\n    for chunk in chunks:\n        for stop in stops:\n            if stop in chunk:\n                result.append(chunk.split(stop)[0])\n                return result\n        result.append(chunk)\n    return result\n",
+    "streaming.md": "chunks 为字符串列表，允许空块。stops 是非空列表，元素为非空字符串。返回长度恰为 len(chunks)+1 的字符串列表，前面每项是处理对应块时实际新增的输出，最后一项是输入结束时的刷新。\n按字符扫描，不能预看后续块。每读到一个字符，若某个停止词刚好完整出现就立即停止，不输出该词或后续内容。同一字符结束的多个完整匹配取最长的。先结束的短词不能等待未来更长的词。\n尚未匹配时，只暂存当前文本中可能属于未来停止词的最长后缀（某停止词的真前缀），其他字符都要立即交付。遇到完整匹配时，匹配之前暂存的无关字符仍须交付。停止后剩余块和刷新项均为空串。正常结束时刷新未匹配的残余文本。\n",
+    "test_public.py": "from streaming import emit\n\n\ndef test_overlapping_prefix():\n    assert emit(['aa','a','b!','after'], ['aab']) == ['', 'a', '', '', '']\n    assert emit(['hi<','E','ND>bye'], ['<END>']) == ['hi','','','']\n\n\ndef test_partial_end_and_immediate_stop():\n    assert emit(['a#','','#'], ['###']) == ['a','','','##']\n    assert emit(['x','ab','c'], ['abc','ab']) == ['x','','','']\n"
+  },
+  "editable": [
+    "streaming.py"
+  ],
+  "hidden": "from streaming import emit\n\n\ndef test_match_order_and_flush():\n    assert emit(['abc','de','f'], ['bcde','abcde']) == ['','','','']\n    assert emit(['ab','c'], ['abcd','bc']) == ['','a','']\n    assert emit(['工作','停止中'], ['停止']) == ['工作','','']\n    assert emit([], ['!']) == ['']\n\n\ndef test_all_chunk_splits():\n    text = 'ababaX'\n    stops = ['abaX']\n    for i in range(len(text) + 1):\n        parts = [text[:i], '', text[i:]]\n        result = emit(parts, stops)\n        assert len(result) == 4 and result[-1] == ''\n        assert ''.join(result) == 'ab'\n        assert parts == [text[:i], '', text[i:]] and stops == ['abaX']\n    assert emit(['ab','ab','aX'], stops) == ['','ab','','']\n"
+}

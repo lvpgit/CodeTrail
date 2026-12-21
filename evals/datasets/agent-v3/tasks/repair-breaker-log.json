@@ -1,0 +1,13 @@
+{
+  "kind": "python",
+  "prompt": "修改前先用 pytest 复现故障。修复 breaker_log(events, threshold, cooldown)。单服务初始允许调用，events 按非降时间给出 (整数秒, 若放行则是否成功)。连续 threshold 次失败后从本次起熔断 cooldown 秒。熔断期间的请求不执行也不影响状态。到期首个请求作为探测，成功则清空连续失败记录，失败立即重新熔断整个周期。正常期成功也清空失败。阈值和时长为正。返回每次的 \"run\"、\"skip\" 或 \"probe\" 列表。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "breaker_log.py": "def breaker_log(events, threshold, cooldown):\n    return ['run'] * len(events)\n",
+    "test_public.py": "from breaker_log import breaker_log\n\n\ndef test_public_1():\n    assert breaker_log([(0,False),(1,False),(2,True)],2,3) == ['run','run','skip']\n"
+  },
+  "editable": [
+    "breaker_log.py"
+  ],
+  "hidden": "from breaker_log import breaker_log\n\n\ndef test_acceptance_1():\n    events = [(0,False),(1,False),(3,True),(4,False),(4,True),(6,False),(7,True),(7,False)]\n    assert breaker_log(events,2,3) == ['run','run','skip','probe','skip','skip','probe','run']\n\n\ndef test_acceptance_2():\n    assert breaker_log([(0,False),(1,True),(2,False),(3,True)],2,9) == ['run']*4\n    assert breaker_log([(0,False),(5,True),(6,True)],1,2) == ['run','probe','run']\n",
+  "reproduce": true
+}

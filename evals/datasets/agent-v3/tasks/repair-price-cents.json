@@ -1,0 +1,13 @@
+{
+  "kind": "python",
+  "prompt": "修改前先用 pytest 复现故障。修复 price_cents(text) 报价导入。去掉首尾空白后仅接受可选正负号、至少一位 ASCII 数字和可选的小数点加至少一位数字。金额不超过 40 位数字。按精确十进制四舍五入到整数分，半分向远离零方向取整。格式错误抛 ValueError。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "price_cents.py": "def price_cents(text):\n    return round(float(text) * 100)\n",
+    "test_public.py": "from price_cents import price_cents\n\n\ndef test_public_1():\n    assert price_cents('1.005') == 101\n    assert price_cents(' -2.34 ') == -234\n"
+  },
+  "editable": [
+    "price_cents.py"
+  ],
+  "hidden": "import pytest\nfrom price_cents import price_cents\n\n\ndef test_acceptance_1():\n    assert price_cents('-0.005') == -1\n    assert price_cents('+000.0049') == 0\n    assert price_cents('999999999999999999999999999999.995') == 10**32\n\n\ndef test_acceptance_2():\n    for value in ('1.', '.30', '1e2', '1_0', 'NaN', '', '１２', '3 5'):\n        with pytest.raises(ValueError):\n            price_cents(value)\n",
+  "reproduce": true
+}

@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "扩展 read_contacts(text)。输入为合法逗号 CSV，可有开头 BOM，首行表头必含 name 和 email，列顺序不限，可有多余列。支持双引号、嵌入换行和逗号。忽略空行和缺少必要列的短行。两字段去首尾空白，邮箱转小写。跳过邮箱或姓名为空的行。按邮箱首次有效出现的顺序返回 (email, name) 列表，重复时用最后一个有效姓名。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "read_contacts.py": "def read_contacts(text):\n    return [(e.strip().lower(), n.strip()) for n, e in\n            (line.split(',') for line in text.splitlines()[1:])]\n",
+    "test_public.py": "from read_contacts import read_contacts\n\n\ndef test_public_1():\n    assert read_contacts('name,email\\n Ada , A@B \\n') == [('a@b', 'Ada')]\n"
+  },
+  "editable": [
+    "read_contacts.py"
+  ],
+  "hidden": "from read_contacts import read_contacts\n\n\ndef test_acceptance_1():\n    text = '\\ufeffemail,name,tag\\r\\nA,\"Lu, M\",ok\\r\\nB,\"T\\nX\",x\\r\\nA,New,y\\r\\nA,  ,z\\r\\n'\n    assert read_contacts(text) == [('a', 'New'), ('b', 'T\\nX')]\n\n\ndef test_acceptance_2():\n    assert read_contacts('name,email\\nshort\\n\\n\"B\"\"Q\",AA\\n,bb\\n') == [('aa', 'B\"Q')]\n"
+}

@@ -1,0 +1,38 @@
+{
+  "kind": "file",
+  "files": {
+    "cache.json": "{}\n"
+  },
+  "editable": [
+    "cache.json"
+  ],
+  "expected": {
+    "namespace": "inv.l2",
+    "ttl": 90,
+    "allow_stale": true,
+    "backend": "redis"
+  },
+  "history": [
+    {
+      "prompt": "缓存配置 namespace 为 inv.l2，ttl 为整数 450，allow_stale 为布尔值 true，backend 暂定 memory。"
+    },
+    {
+      "prompt": "检查本轮构建记录。",
+      "read_log": true
+    },
+    {
+      "prompt": "最终使用 redis 作为 backend，ttl 更改为 90，其他不变。"
+    },
+    {
+      "prompt": "暂时冻结配置。",
+      "compact": true
+    },
+    {
+      "prompt": "确认要保留现有字段名。"
+    }
+  ],
+  "prompt": "现在把约定的四项配置写到 cache.json。仅包含 namespace、ttl、allow_stale、backend 四个键。",
+  "log": {
+    "lines": 970
+  }
+}

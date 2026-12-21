@@ -1,0 +1,35 @@
+{
+  "kind": "answer",
+  "files": {},
+  "expected": {
+    "region": "eu-north-3",
+    "version": "7.3.19",
+    "batch": 5
+  },
+  "history": [
+    {
+      "prompt": "部署单 region 是 eu-north-3，版本 version 是 7.3.19，批次 batch 初定 12。"
+    },
+    {
+      "prompt": "检查本轮构建记录。",
+      "read_log": true
+    },
+    {
+      "prompt": "更正，batch 从 12 改成 5，其他字段不变。"
+    },
+    {
+      "prompt": "等我确认后再提交部署单。",
+      "compact": true
+    },
+    {
+      "prompt": "保持之前的版本，不采用候选包。"
+    },
+    {
+      "prompt": "当前不需要继续检查日志。"
+    }
+  ],
+  "prompt": "提交最终部署单。只回复一个 JSON 对象，键为 region、version 和 batch，batch 用整数。",
+  "log": {
+    "lines": 850
+  }
+}

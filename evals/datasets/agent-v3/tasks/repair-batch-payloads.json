@@ -1,0 +1,16 @@
+{
+  "kind": "python",
+  "prompt": "修改前先用 pytest 复现故障。根据 webhook.md 中的规则修复 batch_payloads 模块及其依赖。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "batch_payloads.py": "from encoding_rules import encode_item\n\n\ndef batch_payloads(values, limit):\n    return ['[' + ','.join(map(encode_item, values)) + ']']\n",
+    "encoding_rules.py": "def encode_item(value):\n    return '\"' + value + '\"'\n",
+    "test_public.py": "from batch_payloads import batch_payloads\n\n\ndef test_public_1():\n    assert batch_payloads(['a','b','c'],9) == ['[\"a\",\"b\"]','[\"c\"]']\n",
+    "webhook.md": "实现 encoding_rules.encode_item(value) 和 batch_payloads(values, limit)。前者把单个字符串编码为不转义非 ASCII 的标准 JSON 字符串。后者按输入顺序贪心打包为紧凑 JSON 数组字符串列表，元素间仅一个逗号。每批 UTF-8 总字节数含引号、转义、逗号和方括号，不超过 limit。单元素都放不下时抛 ValueError。空输入返回空列表。\n"
+  },
+  "editable": [
+    "batch_payloads.py",
+    "encoding_rules.py"
+  ],
+  "hidden": "import pytest\nfrom batch_payloads import batch_payloads\n\n\ndef test_acceptance_1():\n    from encoding_rules import encode_item\n    assert encode_item('汉\"') == '\"汉\\\\\"\"'\n    assert batch_payloads(['汉','a'],9) == ['[\"汉\"]','[\"a\"]']\n    assert batch_payloads(['a\\n','\"'],12) == ['[\"a\\\\n\",\"\\\\\"\"]']\n\n\ndef test_acceptance_2():\n    assert batch_payloads([],0) == []\n    with pytest.raises(ValueError):\n        batch_payloads(['x','😀'],7)\n",
+  "reproduce": true
+}

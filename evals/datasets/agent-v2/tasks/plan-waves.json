@@ -1,0 +1,17 @@
+{
+  "kind": "python",
+  "prompt": "工具调度器上线后出现写操作和读取并行、部分调用悄悄丢失的问题。请按 scheduler.md 修好三个公开函数，函数签名保持不变，不能改动输入。修改后用 pytest 确保所有测试通过。",
+  "files": {
+    "dependencies.py": "def ready(jobs, done):\n    return [job for job in jobs if job['id'] not in done]\n",
+    "batch.py": "def choose(candidates, width):\n    return candidates[:width]\n",
+    "scheduler.py": "from dependencies import ready\nfrom batch import choose\n\n\ndef schedule(jobs, width):\n    batch = choose(ready(jobs, set()), width)\n    return [[job['id'] for job in batch]], []\n",
+    "scheduler.md": "jobs 是按提交顺序排列的字典列表，每项含唯一字符串 id、依赖 ID 列表 after、布尔值 write。width 为正整数。\n1. ready(jobs, done) 返回本轮候选任务字典列表，保持提交顺序。排除已在 done 集合中的 ID，所有依赖必须都在 done 中。重复依赖只需完成一次。缺失依赖不能自动满足。\n2. choose(candidates, width) 返回一个批次的字典列表。队首为写操作时独占一批。队首为读时取连续的读，最多 width 个，遇到第一个写就停止。只看已就绪的候选列表。\n3. schedule(jobs, width) 从空的 done 开始，每批结束再一次性标记本批完成，重新从原列表选候选。无候选就停止。返回 (批次列表, 阻塞列表)，批次是 ID 列表，阻塞列表按输入顺序列出所有未完成 ID，包括环和下游。空输入返回 ([], [])。\n",
+    "test_public.py": "from dependencies import ready\nfrom batch import choose\nfrom scheduler import schedule\n\n\ndef test_wait_and_exclusive_write():\n    a = dict(id='a', after=[], write=False)\n    b = dict(id='b', after=['a'], write=False)\n    w = dict(id='w', after=[], write=True)\n    c = dict(id='c', after=[], write=False)\n    assert ready([a, b, w, c], set()) == [a, w, c]\n    assert choose([a, w, c], 3) == [a]\n    assert choose([w, c], 2) == [w]\n    assert schedule([a, b, w, c], 2) == ([['a'], ['b'], ['w'], ['c']], [])\n"
+  },
+  "editable": [
+    "dependencies.py",
+    "batch.py",
+    "scheduler.py"
+  ],
+  "hidden": "from copy import deepcopy\nfrom dependencies import ready\nfrom batch import choose\nfrom scheduler import schedule\n\n\ndef test_cycle_unknown_and_dependent():\n    jobs = [dict(id=i, after=list(deps), write=False) for i, deps in\n            [('b','a'), ('p','q'), ('q','p'), ('a','x'), ('c',''), ('d','cc'), ('z','p')]]\n    saved = deepcopy(jobs)\n    assert ready(jobs, set()) == [jobs[4]]\n    assert schedule(jobs, 4) == ([['c'], ['d']], ['b', 'p', 'q', 'a', 'z'])\n    assert jobs == saved\n\n\ndef test_capacity_and_blocked_write():\n    jobs = [dict(id=i, after=[], write=False) for i in 'abcd']\n    jobs.insert(1, dict(id='w', after=['c'], write=True))\n    assert choose([], 3) == []\n    assert choose(jobs[2:], 2) == jobs[2:4]\n    assert schedule(jobs, 2) == ([['a','b'], ['c','d'], ['w']], [])\n    assert schedule([], 1) == ([], [])\n"
+}

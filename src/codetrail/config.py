@@ -1,7 +1,8 @@
 """运行配置、环境变量加载和服务商名称识别。
 
 Settings 从环境变量及 .env 读取设置，main.py 再应用 JSON 配置和 CLI 参数。
-ANTHROPIC_API_KEY 为密钥；ANTHROPIC_AUTH_TOKEN 为备用认证凭据；ANTHROPIC_BASE_URL 为兼容接口地址；ANTHROPIC_MODEL/CODETRAIL_MODEL 指定模型；CODETRAIL_MAX_TOKENS 限制单次输出；CODETRAIL_MAX_TURNS 限制循环轮数。
+ANTHROPIC_API_KEY 为密钥，ANTHROPIC_AUTH_TOKEN 为备用认证凭据，ANTHROPIC_BASE_URL 为兼容接口地址。
+主模型、验证器和摘要分别配置输出上限。CODETRAIL_MAX_TURNS 限制主循环轮数。
 可连接 Anthropic 及提供兼容接口的 Qwen/DashScope、KIMI/Moonshot 和代理服务。
 """
 
@@ -11,7 +12,6 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-
 # ============================================================================
 # 默认值
 # ============================================================================
@@ -20,7 +20,10 @@ DEFAULT_MODEL: str = "qwen-plus"
 """未指定其他模型时使用的默认模型。"""
 
 DEFAULT_MAX_TOKENS: int = 8192
-"""每次 API 响应允许的最大输出 Token 数。"""
+"""主模型和子 Agent 未指定其他上限时允许的最大输出 Token 数。"""
+
+DEFAULT_VERIFIER_MAX_TOKENS = 8192
+DEFAULT_VERIFIER_RETRY_MAX_TOKENS = 16384
 
 DEFAULT_SUMMARY_MAX_TOKENS: int = 8192
 """摘要请求的最大输出 Token 数，独立于正常回答上限配置。"""
@@ -30,6 +33,12 @@ DEFAULT_MAX_TURNS: int = 50
 
 DEFAULT_TIMEOUT: int = 600
 """HTTP 请求超时时间，单位为秒，默认 10 分钟。"""
+
+# 这些正整数配置共用环境变量、JSON、终端命令的校验和覆盖规则。
+CONTEXT_INT_FIELDS = (
+    "context_budget", "summary_max_tokens", "verifier_max_tokens", "verifier_retry_max_tokens",
+    "compact_keep_recent", "memory_top_k", "memory_max_tokens",
+)
 
 
 # ============================================================================
@@ -57,6 +66,8 @@ class Settings:
     auto_compact: bool = True
     context_budget: int = 32000
     summary_max_tokens: int = DEFAULT_SUMMARY_MAX_TOKENS
+    verifier_max_tokens: int = DEFAULT_VERIFIER_MAX_TOKENS
+    verifier_retry_max_tokens: int = DEFAULT_VERIFIER_RETRY_MAX_TOKENS
     # 保留近期完整交互的消息条数软目标，不是用户对话轮数。
     compact_keep_recent: int = 12
     # 常驻和关键词命中的记忆共享数量、估算 Token 两个上限。
@@ -104,7 +115,7 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
-        """仅根据 os.environ 构造新的 Settings。
+        """从环境变量读取运行配置，未设置的字段保留 Settings 默认值。
 
         CLI 参数在本方法调用后应用，详见 main.py。
         """
@@ -127,29 +138,23 @@ class Settings:
                 os.environ.get("CODETRAIL_MAX_TURNS", str(DEFAULT_MAX_TURNS))
             ),
             auto_compact=auto_compact in ("true", "1", "yes"),
-            context_budget=int(os.environ.get("CODETRAIL_CONTEXT_BUDGET", "32000")),
-            summary_max_tokens=int(os.environ.get(
-                "CODETRAIL_SUMMARY_MAX_TOKENS", str(DEFAULT_SUMMARY_MAX_TOKENS),
-            )),
-            compact_keep_recent=int(os.environ.get("CODETRAIL_COMPACT_KEEP_RECENT", "12")),
-            memory_top_k=int(os.environ.get("CODETRAIL_MEMORY_TOP_K", "5")),
-            memory_max_tokens=int(os.environ.get("CODETRAIL_MEMORY_MAX_TOKENS", "1000")),
         )
+        for key in CONTEXT_INT_FIELDS:
+            value = os.environ.get("CODETRAIL_" + key.upper())
+            if value is not None:
+                setattr(settings, key, int(value))
         settings.validate_context_settings()
         return settings
 
     def validate_context_settings(self) -> None:
-        """检查摘要开关是否为布尔值，预算和保留条数是否为正整数。
+        """拒绝无效的摘要开关、上下文预算、模型输出上限和保留条数。
 
         不合法时抛出 ValueError，不修改配置。这里只检查值的类型与范围，
         不判断预算是否适合当前模型，也不计算实际消息大小。
         """
         if not isinstance(self.auto_compact, bool):
             raise ValueError("auto_compact must be true or false")
-        for key in (
-            "context_budget", "summary_max_tokens", "compact_keep_recent",
-            "memory_top_k", "memory_max_tokens",
-        ):
+        for key in CONTEXT_INT_FIELDS:
             value = getattr(self, key)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{key} must be a positive integer")

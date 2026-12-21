@@ -1,0 +1,28 @@
+{
+  "kind": "answer",
+  "files": {},
+  "expected": {
+    "branch": "rc/27",
+    "tag": "1.2.8"
+  },
+  "history": [
+    {
+      "prompt": "发布分支 branch 为 rc/27，版本 tag 为 1.2.7。"
+    },
+    {
+      "prompt": "查看第一轮构建。",
+      "read_log": true
+    },
+    {
+      "prompt": "请重新读取整份日志以确认第二轮构建。",
+      "read_log": true
+    },
+    {
+      "prompt": "版本改为 1.2.8，保留之前的发布分支。"
+    }
+  ],
+  "prompt": "只回复发布单 JSON 对象，字段为 branch 和 tag。",
+  "log": {
+    "lines": 890
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "kind": "python",
+  "prompt": "修复三处账单逻辑，保留三个函数的签名。输入都是合法的「用户名|类型|正整数」字符串，字段两侧可以有空格。parse_entry 返回 (去空格的用户名, 带符号整数)，in 为正、out 为负。balances 按用户名汇总所有明细，保留余额为 0 的用户。statement 只展示非零余额，按用户名升序返回「用户名:余额」字符串列表。空输入返回相应的空容器。 修改后用 Bash 单独运行 python -m pytest -q，确保所有测试通过。",
+  "files": {
+    "entry.py": "def parse_entry(line):\n    name, kind, amount = line.split('|')\n    return name, int(amount)\n",
+    "totals.py": "from entry import parse_entry\n\n\ndef balances(lines):\n    return dict(parse_entry(line) for line in lines)\n",
+    "statement.py": "from totals import balances\n\n\ndef statement(lines):\n    return [f'{user}:{value}' for user, value in balances(lines).items()]\n",
+    "test_public.py": "from entry import parse_entry\nfrom totals import balances\nfrom statement import statement\n\n\ndef test_entry_and_balances():\n    assert parse_entry(' li | out | 5 ') == ('li', -5)\n    assert balances(['li|in|3', 'li|out|1']) == {'li': 2}\n\n\ndef test_statement_order():\n    assert statement(['zoe|in|2', 'amy|out|1']) == ['amy:-1', 'zoe:2']\n"
+  },
+  "editable": [
+    "entry.py",
+    "totals.py",
+    "statement.py"
+  ],
+  "hidden": "from entry import parse_entry\nfrom totals import balances\nfrom statement import statement\n\n\ndef test_zero_retained_only_in_balances():\n    lines = ['b|out|7', ' a | in |3', 'b|in|7', 'a|in|9', 'C|out|2']\n    assert parse_entry(' a | in |3') == ('a', 3)\n    assert balances(lines) == {'a': 12, 'b': 0, 'C': -2}\n    assert statement(lines) == ['C:-2', 'a:12']\n\n\ndef test_empty_and_repeated():\n    assert balances([]) == {}\n    assert statement([]) == []\n    assert statement(['y|in|1', 'x|out|2', 'x|out|3']) == ['x:-5', 'y:1']\n"
+}

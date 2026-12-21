@@ -39,15 +39,18 @@ from codetrail.session_state import USAGE_KEYS, SessionState
 from codetrail.session_store import workspace_key
 from codetrail.skills import SkillCatalog
 from codetrail.tools import (
+    BaseTool,
     SubAgentTool,
     ToolRegistry,
     ToolResult,
 )
+from codetrail.tools.extra_tests_tool import ReportTestConflictTool, SkipExtraTestsTool
 from codetrail.tools.memory_tool import ConfirmMemory, SaveMemoryTool, SearchMemoryTool
 from codetrail.tools.skill_tool import LoadSkillTool
 from codetrail.tools.todo_tool import TodoWriteTool
 from codetrail.tracing import annotate, span, wait_for_approval
 from codetrail.verification import Verification, requires_pytest
+from codetrail.verifier import VERIFIER_TOOLS, Verifier
 
 logger = logging.getLogger("codetrail")
 
@@ -102,6 +105,7 @@ def assistant_message_from_response(resp: AssistantResponse) -> dict[str, Any]:
 # 这些工具按约定不修改外部状态；该声明并非沙箱保证。
 SAFE_TOOLS: frozenset[str] = frozenset({
     "Read", "Glob", "Grep", "AskUser", "ListDir", "TodoWrite",
+    "SkipExtraTests", "ReportTestConflict",
 })
 
 
@@ -157,6 +161,10 @@ class Agent:
         callbacks: AgentCallbacks | None = None,
         *,
         memory_store: MemoryStore | None = None,
+        client: APIClient | None = None,
+        enforce_verification: bool = True,
+        require_extra_tests: bool = False,
+        verification_files: tuple[str, ...] = (),
     ) -> None:
         """为一次会话准备模型客户端、工具和消息历史，并绑定终端回调。"""
         self.settings = settings
@@ -167,6 +175,11 @@ class Agent:
         # 主循环也能立即看到工具写入的最新进度。
         self.plan = Plan()
         self.verification = Verification()
+        self.verification_files = verification_files
+        self.verifier = Verifier("")
+        # 关闭强制验收时仍保留命令结果，模型可以自主决定是否复测。
+        self.enforce_verification = enforce_verification
+        self.require_extra_tests = require_extra_tests
         self.registry.register(TodoWriteTool(self.plan, self.verification))
         self.memory_store = memory_store
         if memory_store is not None:
@@ -175,7 +188,7 @@ class Agent:
             self.registry.register(SearchMemoryTool(memory_store, settings))
             if self.callbacks.confirm_memory:
                 self.registry.register(SaveMemoryTool(memory_store, self.callbacks.confirm_memory))
-        self.client = APIClient(settings)
+        self.client = client if client is not None else APIClient(settings)
         self.messages: list[dict[str, Any]] = []
         self.context_summary = ""
         self._turn_count: int = 0
@@ -218,11 +231,20 @@ class Agent:
         elif isinstance(self.registry.get("LoadSkill"), LoadSkillTool):
             self.registry.unregister("LoadSkill")
 
+    @property
+    def main_tools(self) -> list[BaseTool]:
+        """只向主模型提供执行任务的工具，发生补测失败后再开放争议报告入口。"""
+        return [
+            tool for tool in self.registry.all_tools
+            if tool.name not in VERIFIER_TOOLS
+            and (tool.name != "ReportTestConflict" or self.verification.failed_code)
+        ]
+
     def _system_prompt(self) -> str:
         """主请求和手动摘要的预算估算都需要计入同一份技能目录。"""
         return build_system_prompt(
             self.settings,
-            tool_names=self.registry.tool_names,
+            tool_names=[tool.name for tool in self.main_tools],
             skills=list(self.skills.entries.values()),
         )
 
@@ -267,14 +289,33 @@ class Agent:
         """
         self.messages.append(make_user_message(user_input))
 
+        # 第 1 步，先确定本轮的验证模式，再生成模型可见的工具清单。
+        query = user_input if memory_query is None else memory_query
+        check = self.verification
+        required = self.enforce_verification and (
+            self.require_extra_tests or requires_pytest(query, self.settings.working_dir)
+        )
+        # 工具表决定能否补测。用户的 --extra 或评测组配置决定是否必须补测。
+        force_extra = self.require_extra_tests or query.lower().split(maxsplit=2)[:2] == [
+            "/verify", "--extra",
+        ]
+        check.start(
+            query, required, extra=force_extra, allow_extra="RunExtraTests" in self.registry,
+        )
+        self.verifier = Verifier(query, self.verification_files)
+        # 两种补测模式都能报告断言冲突，只有自主补测能在执行前选择跳过。
+        if check.extra_available:
+            self.registry.register(ReportTestConflictTool(check))
+        elif isinstance(self.registry.get("ReportTestConflict"), ReportTestConflictTool):
+            self.registry.unregister("ReportTestConflict")
+        if check.extra_available and not check.extra_required:
+            self.registry.register(SkipExtraTestsTool(check))
+        elif isinstance(self.registry.get("SkipExtraTests"), SkipExtraTestsTool):
+            self.registry.unregister("SkipExtraTests")
         with span("prepare") as preparation:
             base_system = self._system_prompt()
-            tool_schemas = tools_to_api_schema(self.registry.all_tools)
+            tool_schemas = tools_to_api_schema(self.main_tools)
             preparation.data["tools"] = len(tool_schemas)
-        query = user_input if memory_query is None else memory_query
-        # 一次 run() 对应一条用户输入。把重置放在循环外，才能跨多次模型请求累计失败次数。
-        check = self.verification
-        check.start(query, requires_pytest(query, self.settings.working_dir))
         if self.memory_store is not None:
             with span("memory"):
                 base_system = await self._recall_memories(query, base_system, tool_schemas)
@@ -295,8 +336,9 @@ class Agent:
             self._relay_stream_event(event)
 
         while turns < self.settings.max_turns:
-            # 每次都读取最新状态。上次 pytest 失败时，报错在 messages 里，
+            # 第 2 步，每次都读取最新状态。上次 pytest 失败时，报错在 messages 里，
             # check.context() 会提醒模型根据报错修复，并按原范围复测。
+            tool_schemas = tools_to_api_schema(self.main_tools)
             system_prompt, request_messages = await self._prepare_context(
                 base_system + check.context(), tool_schemas,
             )
@@ -306,7 +348,7 @@ class Agent:
             # ---- 消费 API 流式响应 ----
             response = await request_model(
                 self.client, "main", messages=request_messages, system=system_prompt,
-                tools=tool_schemas or None, on_event=relay,
+                tools=tool_schemas or None, on_event=relay, max_tokens=self.settings.max_tokens,
             )
             if response is None:
                 annotate(status="no_response")
@@ -314,6 +356,7 @@ class Agent:
                 stop_notice = "模型未返回完整响应。"
                 break
 
+            # 第 3 步，两项检查都通过后才接受增强验证任务的最终答复。
             if check.pending and not response.has_tool_use:
                 # 模型想结束任务，但测试还没通过。若还能提醒一次，跳过下面写历史的代码。
                 # 下一次请求复用原来的消息，check.context() 会根据 reminded 加上补验提示。
@@ -350,8 +393,8 @@ class Agent:
             previous_failures = check.failures
             tool_results = await self._execute_tools(response.tool_uses)
             self.messages.append(make_tool_result_message(tool_results))
-            if check.stopped:
-                annotate(status="denied" if check.status == "denied" else "verification_limit")
+            if check.stop_reason:
+                annotate(status=check.stop_reason)
                 break
             if (
                 check.pending and check.failures > previous_failures
@@ -411,12 +454,12 @@ class Agent:
 
         return final_text
 
-    def _verification_notice(self, message: str) -> None:
+    def _verification_notice(self, message: str, *, reason: str = "") -> None:
         """在 /trace 中记下触发纠错的原因，并通知终端显示提示。
 
         真正发给模型的测试输出和纠错要求，会在主循环准备下一次请求时一起送出。
         """
-        with span("correction", reason=self.verification.status):
+        with span("correction", reason=reason or self.verification.status):
             if self.callbacks.on_verification:
                 self.callbacks.on_verification(message)
 
@@ -478,7 +521,10 @@ class Agent:
             self.callbacks.on_thinking(event.data)
         elif event.type == "tool_use_start" and self.callbacks.on_tool_start:
             # 这些工具等参数收齐后再展示，避免重复显示或缺少参数。
-            if event.data not in ("Task", "LoadSkill", "SaveMemory", "SearchMemory", "TodoWrite"):
+            if event.data not in (
+                "Task", "LoadSkill", "SaveMemory", "SearchMemory", "TodoWrite", "RunExtraTests",
+                "SkipExtraTests", "ReportTestConflict",
+            ):
                 self.callbacks.on_tool_start(event.data, {})
 
     # ------------------------------------------------------------------
@@ -523,15 +569,72 @@ class Agent:
                 else:
                     results[tu.id] = res
 
-        # 顺序执行写工具
+        # 已有测试通过后先复测锁定的失败用例。新版本首次通过时才请验证器设计用例。
+        check = self.verification
         for tu in write_ops:
-            results[tu.id] = await self._run_single_tool(tu)
+            result = await self._run_single_tool(tu)
+            if tu.name == "Bash" and not result["is_error"]:
+                if check.retry_extra:
+                    await self._retry_extra_tests(result)
+                elif check.review_due and (check.required or self.verifier.changed):
+                    await self._review_tests(result)
+            results[tu.id] = result
 
         # 结果列表保持模型请求的原始顺序。
         return [results[tu.id] for tu in tool_uses]
 
+    async def _review_tests(self, original: dict[str, Any]) -> None:
+        """把验证器的有效决策送交审批和执行，再将结论并入原 pytest 回复。
+
+        仅强制补测遇到输出截断时额外请求一次。两次生成都不执行残缺的用例。
+        """
+        check = self.verification
+        if self.callbacks.on_verification:
+            self.callbacks.on_verification("已有测试通过，独立验证器正在核对需求与测试覆盖。")
+        for concise in (False, True):
+            call = await self.verifier.review(
+                self.client, self.settings, self.registry, check.targets or (), original["content"],
+                mandatory=check.extra_required, concise=concise,
+            )
+            if concise or not check.extra_required or not self.verifier.truncated:
+                break
+            self._verification_notice(
+                "验证器输出达到上限，正在重新请求一个最小补测用例。",
+                reason="verifier_truncated",
+            )
+        if call is None:
+            # 缺少有效决策不能当作主动跳过。按需模式只保留已有结果，强制模式禁止交付。
+            if check.extra_required:
+                check.status = "review_failed"
+                check.review_truncated = self.verifier.truncated
+                original["is_error"] = True
+            else:
+                check.record_decision("unreported", "invalid_review")
+            original["content"] += "\n独立验证器未给出有效决策，未执行补测。"
+            return
+
+        # 主模型只请求了 Bash，不把验证器的调用 ID、推理或独立消息写进主历史。
+        result = await self._run_single_tool(call, origin="verifier")
+        original["content"] += f"\n\n独立验证器 · {call.name}\n{result['content']}"
+        original["is_error"] = result["is_error"]
+        if check.failed_code:
+            # 只有真正失败的断言需要主模型结合需求审查。
+            original["content"] += f"\n失败的补测源码\n{check.failed_code}"
+        elif result["is_error"] and check.extra_required and not check.stopped:
+            check.status = "review_failed"
+
+    async def _retry_extra_tests(self, original: dict[str, Any]) -> None:
+        """按原审批流程复测保存的源码，把结果并入触发复测的 Bash 回复。"""
+        call = ToolUseBlock(
+            f"local_{uuid4().hex}", "RunExtraTests", {"code": self.verification.failed_code},
+        )
+        retry = await self._run_single_tool(call, origin="retry")
+        # 模型只发起了 Bash 调用。复测单独记轨迹，但消息中只回复原调用 ID。
+        original["content"] += f"\n\n自动复测原补充用例\n{retry['content']}"
+        original["is_error"] = retry["is_error"]
+
     async def _run_single_tool(
-        self, tu: ToolUseBlock
+        self, tu: ToolUseBlock, *, origin: str = "main",
     ) -> dict[str, Any]:
         """为一次工具调用记录耗时和执行状态，再把工具结果交回调度循环。
 
@@ -540,12 +643,14 @@ class Agent:
         """
         # 工具和刚结束的模型调用是同级节点。调度期间的审批挂在工具下。
         with span("tool", name=tu.name, call_id=tu.id) as step:
-            result = await self._dispatch_tool(tu)
+            if origin == "retry":
+                annotate(auto_retry=True)
+            result = await self._dispatch_tool(tu, origin=origin)
             if result["is_error"] and step.status == "ok":
                 step.status = "error"
             return result
 
-    async def _dispatch_tool(self, tu: ToolUseBlock) -> dict[str, Any]:
+    async def _dispatch_tool(self, tu: ToolUseBlock, *, origin: str = "main") -> dict[str, Any]:
         """按模型提供的名称查找工具，处理审批，执行工具并返回配对的 tool_result。
 
         只读工具、SAFE_TOOLS 和自动批准模式可跳过常规审批。用户拒绝时返回错误结果。
@@ -567,6 +672,40 @@ class Agent:
                 "content": f"Unknown tool: {tu.name}",
                 "is_error": True,
             }
+
+        # 记录被拦截的原因，区分没有执行的请求和真正的 pytest 失败。
+        if tu.name == "RunExtraTests":
+            if not self.verification.ready_for_extra:
+                annotate(status="skipped", reason="suite_not_passed")
+                return {
+                    "type": "tool_result", "tool_use_id": tu.id, "is_error": True,
+                    "content": "Run the existing pytest suite successfully after edits first.",
+                }
+            failed = self.verification.failed_code
+            if failed and tu.input.get("code") != failed:
+                annotate(status="skipped", reason="saved_case_required")
+                return {
+                    "type": "tool_result", "tool_use_id": tu.id, "is_error": True,
+                    "content": "Cannot replace the failed case. Check its expected result.",
+                }
+            if failed and not self.verification.changed_since_failure:
+                annotate(status="skipped", reason="unchanged_after_failure")
+                return {
+                    "type": "tool_result", "tool_use_id": tu.id, "is_error": True,
+                    "content": "No content change. Check the assertion against the spec.",
+                }
+        if origin == "main" and tu.name in VERIFIER_TOOLS:
+            annotate(status="skipped", reason="verifier_only")
+            return {
+                "type": "tool_result", "tool_use_id": tu.id, "is_error": True,
+                "content": "Only the independent verifier can select extra tests. Run pytest.",
+            }
+        if (
+            origin == "verifier" and tu.name == "RunExtraTests"
+            and not self.verification.extra_required
+        ):
+            # 验证器提出补测和用户批准执行是两件事。只记录约定的原因类别。
+            self.verification.record_decision("run", tu.input.get("reason", ""))
 
         # ---- 权限检查 ----
         # is_read_only=True 或位于 SAFE_TOOLS 的工具自动批准。
@@ -599,7 +738,7 @@ class Agent:
                 annotate(status="denied", error="missing_permission_handler")
                 return {
                     "type": "tool_result", "tool_use_id": tu.id,
-                    "content": "MCP tool requires approval, but no permission handler is available.",
+                    "content": f"{tu.name} requires approval, but no handler is available.",
                     "is_error": True,
                 }
 
@@ -609,6 +748,8 @@ class Agent:
 
         # ---- 执行工具 ----
         result = await tool.execute(tu.input, self.settings.working_dir)
+        if tu.name in {"Read", "Edit", "Write"} and not result.is_error and tu.input.get("path"):
+            self.verifier.observe(tu.name, tu.input["path"], result.changed)
         # 每个工具执行完就更新，确保同一批次里排在 Bash 后面的 TodoWrite 能读到测试结果。
         self.verification.observe(tu.name, tu.input, result)
 
@@ -743,7 +884,7 @@ class Agent:
             system = self._system_prompt()
         system += self.plan.context()
         if tools is None:
-            tools = tools_to_api_schema(self.registry.all_tools)
+            tools = tools_to_api_schema(self.main_tools)
         with span("summary", mode="manual"):
             await self._summarize_history(starts, system, tools, require_budget=require_budget)
         return True

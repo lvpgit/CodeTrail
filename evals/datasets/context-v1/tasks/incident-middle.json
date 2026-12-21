@@ -1,0 +1,20 @@
+{
+  "kind": "answer",
+  "files": {},
+  "expected": {
+    "code": "E412",
+    "service": "worker-green"
+  },
+  "history": [
+    {
+      "prompt": "构建日志中有唯一一条 ERROR，记下其中的错误码和服务名，稍后交给我。",
+      "read_log": true
+    }
+  ],
+  "prompt": "报告这次故障。需要时可用 Read 的 start、end 参数分段重读。只回复 JSON 对象，code 为错误码，service 为服务名。",
+  "log": {
+    "lines": 1950,
+    "marker": "ERROR code=E412 service=worker-green",
+    "position": 980
+  }
+}

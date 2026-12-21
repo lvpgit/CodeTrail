@@ -1,0 +1,122 @@
+{
+  "version": "context-v1",
+  "repeat": 1,
+  "max_turns": 10,
+  "timeout": 300,
+  "context": {
+    "context_budget": 32000,
+    "max_tokens": 8192,
+    "summary_max_tokens": 8192,
+    "compact_keep_recent": 4
+  },
+  "pilot": [
+    "C01",
+    "C02",
+    "C05",
+    "C06"
+  ],
+  "holdout": [
+    "C03",
+    "C04",
+    "C07",
+    "C08",
+    "C09",
+    "C10"
+  ],
+  "tracks": {
+    "retention": {
+      "variants": [
+        "intact",
+        "trim",
+        "summary"
+      ]
+    },
+    "repeated": {
+      "variants": [
+        "intact",
+        "trim",
+        "summary"
+      ]
+    },
+    "control": {
+      "variants": [
+        "intact",
+        "automatic"
+      ]
+    },
+    "overflow": {
+      "variants": [
+        "intact",
+        "automatic"
+      ]
+    },
+    "preview": {
+      "variants": [
+        "intact",
+        "automatic"
+      ]
+    }
+  },
+  "cases": [
+    {
+      "code": "C01",
+      "track": "retention",
+      "path": "tasks/release-window.json",
+      "role": "pilot"
+    },
+    {
+      "code": "C02",
+      "track": "retention",
+      "path": "tasks/name-format.json",
+      "role": "pilot"
+    },
+    {
+      "code": "C03",
+      "track": "retention",
+      "path": "tasks/cache-policy.json",
+      "role": "holdout"
+    },
+    {
+      "code": "C04",
+      "track": "repeated",
+      "path": "tasks/queue-revisions.json",
+      "role": "holdout"
+    },
+    {
+      "code": "C05",
+      "track": "control",
+      "path": "tasks/short-policy.json",
+      "role": "pilot"
+    },
+    {
+      "code": "C06",
+      "track": "overflow",
+      "path": "tasks/build-recheck.json",
+      "role": "pilot"
+    },
+    {
+      "code": "C07",
+      "track": "preview",
+      "path": "tasks/incident-head.json",
+      "role": "holdout"
+    },
+    {
+      "code": "C08",
+      "track": "preview",
+      "path": "tasks/incident-middle.json",
+      "role": "holdout"
+    },
+    {
+      "code": "C09",
+      "track": "preview",
+      "path": "tasks/incident-tail.json",
+      "role": "holdout"
+    },
+    {
+      "code": "C10",
+      "track": "overflow",
+      "path": "tasks/rollout-recheck.json",
+      "role": "holdout"
+    }
+  ]
+}

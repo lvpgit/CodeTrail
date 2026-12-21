@@ -1,0 +1,12 @@
+{
+  "kind": "file",
+  "prompt": "从 VERSION 和 changes.txt 提取版本号与本次修复项，创建 RELEASE.txt。第一行为 v 加版本号，第二行为修复项原文（不含 fix 前缀）。",
+  "files": {
+    "VERSION": "1.4.2\n",
+    "changes.txt": "doc 更新安装说明\nfix 修复空列表异常\n"
+  },
+  "editable": [
+    "RELEASE.txt"
+  ],
+  "expected": "v1.4.2\n修复空列表异常"
+}

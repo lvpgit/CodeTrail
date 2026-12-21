@@ -196,9 +196,10 @@ class SubAgent:
         )
         self.registry = ToolRegistry()
         for tool in parent_registry.all_tools:
-            # 子任务不能递归委派或修改主 Agent 的记忆和计划。
+            # 子任务不能递归委派，也不能改动主 Agent 的记忆、计划或补测决策。
             if tool.name in allowed and tool.name not in {
                 "Task", "SaveMemory", "SearchMemory", "TodoWrite",
+                "RunExtraTests", "SkipExtraTests", "ReportTestConflict",
             }:
                 self.registry.register(tool)
 

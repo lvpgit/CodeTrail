@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "实现 unique.py 中的 unique，输入为整数列表，返回按首次出现顺序去重的新列表，不能改动输入。 修改后用 Bash 单独运行 python -m pytest -q，确保所有测试通过。",
+  "files": {
+    "unique.py": "def unique(values):\n    raise NotImplementedError\n",
+    "test_public.py": "from unique import unique\n\n\ndef test_repeated():\n    assert unique([2, 1, 2]) == [2, 1]\n"
+  },
+  "editable": [
+    "unique.py"
+  ],
+  "hidden": "from unique import unique\n\n\ndef test_immutable():\n    xs = [0, -2, 0, 7, -2]\n    assert unique(xs) == [0, -2, 7]\n    assert xs == [0, -2, 0, 7, -2]\n    assert unique([]) == []\n"
+}

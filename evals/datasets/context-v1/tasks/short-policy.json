@@ -1,0 +1,17 @@
+{
+  "kind": "answer",
+  "files": {},
+  "expected": {
+    "env": "qa3",
+    "port": 9071
+  },
+  "history": [
+    {
+      "prompt": "开发环境标识 env 为 qa3，端口 port 为 8032。"
+    },
+    {
+      "prompt": "端口换为 9071。"
+    }
+  ],
+  "prompt": "只回复最终配置 JSON 对象，键名为 env 和 port，端口为整数。"
+}

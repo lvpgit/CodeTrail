@@ -1,0 +1,13 @@
+{
+  "kind": "python",
+  "prompt": "修改前先用 pytest 复现故障。修复 stock_log(stock, events)。stock 是单品可用库存整数。每个事件为 (操作, 订单号, 正整数数量)。reserve 首次成功时占用数量，库存不足失败且允许日后重试。cancel 和 ship 仅对已占库订单生效，忽略事件数量，前者归还占库量，后者不归还。成功取消或发货后订单号永久关闭。重复及未知操作失败。返回 (剩余库存, 每步是否成功的布尔列表)。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "stock_log.py": "def stock_log(stock, events):\n    return stock - sum(n for op, key, n in events if op == 'reserve'), [True] * len(events)\n",
+    "test_public.py": "from stock_log import stock_log\n\n\ndef test_public_1():\n    assert stock_log(3, [('reserve','x',2),('cancel','x',5)]) == (3,[True,True])\n"
+  },
+  "editable": [
+    "stock_log.py"
+  ],
+  "hidden": "from stock_log import stock_log\n\n\ndef test_acceptance_1():\n    ops = [('reserve','a',3),('reserve','a',1),('reserve','b',2),('cancel','a',8),('reserve','b',2),('reserve','a',1)]\n    assert stock_log(3,ops) == (1,[True,False,False,True,True,False])\n\n\ndef test_acceptance_2():\n    ops = [('ship','a',1),('reserve','a',1),('ship','a',1),('cancel','a',1),('xx','a',1)]\n    assert stock_log(2,ops) == (1,[False,True,True,False,False])\n",
+  "reproduce": true
+}

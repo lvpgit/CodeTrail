@@ -98,7 +98,7 @@ async def test_plan_survives_compaction_without_replaying_old_tool(settings, mon
     if manual:
         assert await agent.summarize_history()
     else:
-        tools = tools_to_api_schema(agent.registry.all_tools)
+        tools = tools_to_api_schema(agent.main_tools)
         pending = [*agent.messages, make_user_message("continue")]
         # 不含计划时恰好装得下。附加计划后应触发摘要。
         settings.context_budget = estimate_context(pending, "system", tools, settings.max_tokens)

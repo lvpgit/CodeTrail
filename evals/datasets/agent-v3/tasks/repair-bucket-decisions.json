@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "修复 bucket_decisions(events, capacity, period)。每个用户独立令牌桶，首次请求时有 capacity 枚，之后每 period 毫秒连续补一枚，可累积不足一枚的部分但不超过容量。事件 (用户, 毫秒时刻, 消耗量) 按时间非降序，所有参数为整数，容量、周期和消耗为正。足够才扣费，拒绝也要保留已积累的余额。返回各次是否放行的布尔列表，不使用浮点近似。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "bucket_decisions.py": "def bucket_decisions(events, capacity, period):\n    return [cost <= capacity for user, t, cost in events]\n",
+    "test_public.py": "from bucket_decisions import bucket_decisions\n\n\ndef test_public_1():\n    assert bucket_decisions([('a',0,2),('a',0,1),('a',10,1)],2,10) == [True,False,True]\n"
+  },
+  "editable": [
+    "bucket_decisions.py"
+  ],
+  "hidden": "from bucket_decisions import bucket_decisions\n\n\ndef test_acceptance_1():\n    events = [('x',0,2),('x',4,1),('y',5,2),('x',10,1),('x',10,1),('y',15,1)]\n    assert bucket_decisions(events,2,10) == [True,False,True,True,False,True]\n\n\ndef test_acceptance_2():\n    events = [('x',0,3),('x',10**20,2),('x',10**20+2,1),('x',10**20+3,1)]\n    assert bucket_decisions(events,2,3) == [False,True,False,True]\n"
+}

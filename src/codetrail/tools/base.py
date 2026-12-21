@@ -21,16 +21,18 @@ logger = logging.getLogger("codetrail")
 # ============================================================================
 
 class ToolResult:
-    """把工具的输出、是否出错和可选的进程退出码一起交回 Agent。"""
+    """把工具输出和验证所需的执行证据交回 Agent。"""
 
-    __slots__ = ("exit_code", "is_error", "output")
+    __slots__ = ("changed", "exit_code", "is_error", "output")
 
     def __init__(
         self, output: str = "", is_error: bool = False, *, exit_code: int | None = None,
+        changed: bool | None = None,
     ) -> None:
-        """保存给模型看的输出和错误标记。Bash 还会单独传入退出码供程序核实测试结果。"""
+        """保存工具输出和错误标记。文件工具用 changed 区分内容已变、相同和无法判断（None）。"""
         self.output = output
         self.is_error = is_error
+        self.changed = changed
         self.exit_code = exit_code  # None 表示没有拿到退出码。只有 0 表示命令执行成功。
 
     def __repr__(self) -> str:  # pragma: no cover

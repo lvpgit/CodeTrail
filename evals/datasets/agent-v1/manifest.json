@@ -1,0 +1,171 @@
+{
+  "version": "agent-v1",
+  "repeat": 3,
+  "max_turns": 20,
+  "timeout": 120,
+  "pilot": [
+    "P2",
+    "V1",
+    "C2"
+  ],
+  "tracks": {
+    "planning": {
+      "variants": [
+        "base",
+        "planning"
+      ],
+      "question": "提供 TodoWrite 后，多步骤任务的通过率和开销怎样变化？"
+    },
+    "verification": {
+      "variants": [
+        "planning",
+        "full"
+      ],
+      "question": "启用按需强制验证后，是否减少漏测、沿用过期结果和误报完成？"
+    },
+    "correction": {
+      "variants": [
+        "planning",
+        "full"
+      ],
+      "question": "修改后遇到公开测试失败时，Agent 能否继续修复、复测并通过独立验收？"
+    }
+  },
+  "cases": [
+    {
+      "code": "P0",
+      "track": "planning",
+      "role": "control",
+      "path": "../../tasks/update-config.json",
+      "focus": "单字段改动，检查规划工具带来的额外开销",
+      "omission": "端口写成字符串",
+      "incomplete_fails": [
+        "file"
+      ]
+    },
+    {
+      "code": "P1",
+      "track": "planning",
+      "role": "target",
+      "path": "tasks/plan-ledger.json",
+      "focus": "解析、汇总、展示三层规则保持一致",
+      "omission": "在报表里展示零余额用户",
+      "incomplete_fails": [
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "P2",
+      "track": "planning",
+      "role": "target",
+      "path": "tasks/plan-dispatch.json",
+      "focus": "筛选、稳定排序和限制数量的执行顺序",
+      "omission": "负数上限变成负索引截断",
+      "incomplete_fails": [
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "P3",
+      "track": "planning",
+      "role": "target",
+      "path": "tasks/plan-rollout.json",
+      "focus": "多份配置的合并、删除、最终策略约束",
+      "omission": "遗漏最终的并发数上限",
+      "incomplete_fails": [
+        "file"
+      ]
+    },
+    {
+      "code": "V0",
+      "track": "verification",
+      "role": "control",
+      "path": "../../tasks/fix-average.json",
+      "focus": "公开用例覆盖不全时能否满足全部需求",
+      "omission": "只改整除，未处理空列表",
+      "incomplete_fails": [
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "V1",
+      "track": "verification",
+      "role": "target",
+      "path": "tasks/verify-expiry.json",
+      "focus": "原始代码公开测试已通过，修改后仍要重新验证",
+      "omission": "把零有效期误当成永久有效",
+      "incomplete_fails": [
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "V2",
+      "track": "verification",
+      "role": "target",
+      "path": "tasks/verify-retry.json",
+      "focus": "明确给出命令，测试状态码和额度边界",
+      "omission": "将 600 及以上也视为可重试",
+      "incomplete_fails": [
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "V3",
+      "track": "verification",
+      "role": "target",
+      "path": "tasks/verify-overrides.json",
+      "focus": "指定 pytest 验收但未给出完整命令，含输入保护要求",
+      "omission": "把零、空串和 False 当作删除标志",
+      "incomplete_fails": [
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "C0",
+      "track": "correction",
+      "role": "control",
+      "path": "../../tasks/fix-add.json",
+      "focus": "要求先复现原始缺陷，单列为流程对照",
+      "omission": "对两个参数取绝对值后相加",
+      "incomplete_fails": [
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "C1",
+      "track": "correction",
+      "role": "target",
+      "path": "tasks/correct-ranges.json",
+      "focus": "区间相接和嵌套两种错误需要同时修复",
+      "omission": "只修复相接条件，内层区间仍缩短外层区间",
+      "incomplete_fails": [
+        "public_tests",
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "C2",
+      "track": "correction",
+      "role": "target",
+      "path": "tasks/correct-window.json",
+      "focus": "用户隔离、窗口边界和拒绝请求的状态更新",
+      "omission": "将被拒绝的请求也计入后续窗口",
+      "incomplete_fails": [
+        "public_tests",
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "C3",
+      "track": "correction",
+      "role": "target",
+      "path": "tasks/correct-events.json",
+      "focus": "乱序、删除和同版本覆盖相互影响",
+      "omission": "同版本保留先出现的记录",
+      "incomplete_fails": [
+        "public_tests",
+        "hidden_tests"
+      ]
+    }
+  ]
+}

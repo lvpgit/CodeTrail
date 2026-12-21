@@ -1,0 +1,14 @@
+{
+  "kind": "python",
+  "prompt": "统一 shipping.py 和 checkout.py 的运费规则。商品金额满 100 元免运费，否则运费为 8 元。fee 返回运费，total 返回含运费总价，保留原函数签名。 修改后用 Bash 单独运行 python -m pytest -q，确保所有测试通过。",
+  "files": {
+    "shipping.py": "def fee(amount):\n    return 0 if amount > 100 else 8\n",
+    "checkout.py": "def total(amount):\n    return amount + 8\n",
+    "test_public.py": "from checkout import total\nfrom shipping import fee\n\n\ndef test_threshold():\n    assert fee(100) == 0\n    assert total(100) == 100\n"
+  },
+  "editable": [
+    "shipping.py",
+    "checkout.py"
+  ],
+  "hidden": "from checkout import total\nfrom shipping import fee\n\n\ndef test_at_both_sides():\n    for amount, cost in [(0, 8), (99, 8), (100, 0), (125, 0)]:\n        assert fee(amount) == cost\n        assert total(amount) == amount + cost\n"
+}

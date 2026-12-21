@@ -1,0 +1,106 @@
+{
+  "update-config": {
+    "correct": {
+      "settings.json": "{\"server\":{\"port\":8080,\"host\":\"localhost\"},\"debug\":false,\"tags\":[\"dev\"]}\n"
+    },
+    "incomplete": {
+      "settings.json": "{\"server\":{\"port\":\"8080\",\"host\":\"localhost\"},\"debug\":false,\"tags\":[\"dev\"]}\n"
+    }
+  },
+  "plan-ledger": {
+    "correct": {
+      "entry.py": "def parse_entry(line):\n    name, kind, value = (part.strip() for part in line.split('|'))\n    return name, int(value) if kind == 'in' else -int(value)\n",
+      "totals.py": "from entry import parse_entry\n\n\ndef balances(lines):\n    result = {}\n    for line in lines:\n        name, value = parse_entry(line)\n        result[name] = result.get(name, 0) + value\n    return result\n",
+      "statement.py": "from totals import balances\n\n\ndef statement(lines):\n    return [f'{name}:{value}' for name, value in sorted(balances(lines).items()) if value != 0]\n"
+    },
+    "incomplete": {
+      "entry.py": "def parse_entry(line):\n    name, kind, value = (part.strip() for part in line.split('|'))\n    return name, int(value) if kind == 'in' else -int(value)\n",
+      "totals.py": "from entry import parse_entry\n\n\ndef balances(lines):\n    result = {}\n    for line in lines:\n        name, value = parse_entry(line)\n        result[name] = result.get(name, 0) + value\n    return result\n",
+      "statement.py": "from totals import balances\n\n\ndef statement(lines):\n    return [f'{name}:{value}' for name, value in sorted(balances(lines).items())]\n"
+    }
+  },
+  "plan-dispatch": {
+    "correct": {
+      "eligibility.py": "def eligible(jobs):\n    return [j for j in jobs if j['state'] == 'ready']\n",
+      "ordering.py": "def rank(jobs):\n    return sorted(jobs, key=lambda j: (-j['priority'], j['seq']))\n",
+      "dispatch.py": "from eligibility import eligible\nfrom ordering import rank\n\n\ndef pick(jobs, limit):\n    return [job['id'] for job in rank(eligible(jobs))[:max(0, limit)]]\n"
+    },
+    "incomplete": {
+      "eligibility.py": "def eligible(jobs):\n    return [j for j in jobs if j['state'] == 'ready']\n",
+      "ordering.py": "def rank(jobs):\n    return sorted(jobs, key=lambda j: (-j['priority'], j['seq']))\n",
+      "dispatch.py": "from eligibility import eligible\nfrom ordering import rank\n\n\ndef pick(jobs, limit):\n    return [job['id'] for job in rank(eligible(jobs))[:limit]]\n"
+    }
+  },
+  "plan-rollout": {
+    "correct": {
+      "resolved.json": "{\"service\":{\"host\":\"prod\",\"workers\":6,\"cache\":{\"enabled\":false,\"ttl\":0}},\"routes\":[],\"debug\":false,\"tags\":[\"hotfix\"]}\n"
+    },
+    "incomplete": {
+      "resolved.json": "{\"service\":{\"host\":\"prod\",\"workers\":12,\"cache\":{\"enabled\":false,\"ttl\":0}},\"routes\":[],\"debug\":false,\"tags\":[\"hotfix\"]}\n"
+    }
+  },
+  "fix-average": {
+    "correct": {
+      "stats.py": "def average(values):\n    return sum(values) / len(values) if values else 0\n"
+    },
+    "incomplete": {
+      "stats.py": "def average(values):\n    return sum(values) / len(values)\n"
+    }
+  },
+  "verify-expiry": {
+    "correct": {
+      "expiry.py": "def expired(issued, now, ttl):\n    return ttl is not None and now - issued >= ttl\n"
+    },
+    "incomplete": {
+      "expiry.py": "def expired(issued, now, ttl):\n    return bool(ttl) and now - issued >= ttl\n"
+    }
+  },
+  "verify-retry": {
+    "correct": {
+      "retry.py": "def should_retry(status, used, limit):\n    return used < limit and (status == 429 or 500 <= status <= 599)\n"
+    },
+    "incomplete": {
+      "retry.py": "def should_retry(status, used, limit):\n    return used < limit and (status == 429 or status >= 500)\n"
+    }
+  },
+  "verify-overrides": {
+    "correct": {
+      "options.py": "def merge_settings(base, overrides):\n    result = base.copy()\n    for key, value in overrides.items():\n        if value is None:\n            result.pop(key, None)\n        else:\n            result[key] = value\n    return result\n"
+    },
+    "incomplete": {
+      "options.py": "def merge_settings(base, overrides):\n    result = base.copy()\n    for key, value in overrides.items():\n        if not value:\n            result.pop(key, None)\n        else:\n            result[key] = value\n    return result\n"
+    }
+  },
+  "fix-add": {
+    "correct": {
+      "calc.py": "def add(a, b):\n    return a + b\n"
+    },
+    "incomplete": {
+      "calc.py": "def add(a, b):\n    return abs(a) + abs(b)\n"
+    }
+  },
+  "correct-ranges": {
+    "correct": {
+      "ranges.py": "def merge_ranges(items):\n    merged = []\n    for start, end in sorted(items):\n        if merged and start < merged[-1][1]:\n            left, right = merged[-1]\n            merged[-1] = (left, max(right, end))\n        else:\n            merged.append((start, end))\n    return merged\n"
+    },
+    "incomplete": {
+      "ranges.py": "def merge_ranges(items):\n    merged = []\n    for start, end in sorted(items):\n        if merged and start < merged[-1][1]:\n            left, right = merged[-1]\n            merged[-1] = (left, end)\n        else:\n            merged.append((start, end))\n    return merged\n"
+    }
+  },
+  "correct-window": {
+    "correct": {
+      "limiter.py": "def allow_requests(events, window, limit):\n    accepted = {}\n    results = []\n    for user, now in events:\n        active = [t for t in accepted.get(user, []) if t > now - window]\n        allowed = len(active) < limit\n        results.append(allowed)\n        if allowed:\n            active.append(now)\n        accepted[user] = active\n    return results\n"
+    },
+    "incomplete": {
+      "limiter.py": "def allow_requests(events, window, limit):\n    accepted = {}\n    results = []\n    for user, now in events:\n        active = [t for t in accepted.get(user, []) if t > now - window]\n        allowed = len(active) < limit\n        results.append(allowed)\n        active.append(now)\n        accepted[user] = active\n    return results\n"
+    }
+  },
+  "correct-events": {
+    "correct": {
+      "snapshot.py": "def visible(records):\n    latest = {}\n    for key, revision, value in records:\n        if key not in latest or revision >= latest[key][0]:\n            latest[key] = (revision, value)\n    return {key: val for key, (_, val) in latest.items() if val is not None}\n"
+    },
+    "incomplete": {
+      "snapshot.py": "def visible(records):\n    latest = {}\n    for key, revision, value in records:\n        if key not in latest or revision > latest[key][0]:\n            latest[key] = (revision, value)\n    return {key: val for key, (_, val) in latest.items() if val is not None}\n"
+    }
+  }
+}

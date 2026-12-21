@@ -1,0 +1,13 @@
+{
+  "kind": "python",
+  "prompt": "修改前先用 pytest 复现故障。修复 release_order(values)。输入为合法版本号 MAJOR.MINOR.PATCH，可带 -预发布 和 +构建 后缀。返回从旧到新的原字符串列表。前三段比整数。相同核心版本时预发布早于正式版。预发布以点分段，纯数字按整数比且排在非数字前，其余按 ASCII 比，公共前缀相同时短者在前。忽略构建后缀，优先级相同保留输入顺序。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "release_order.py": "def release_order(values):\n    return sorted(values)\n",
+    "test_public.py": "from release_order import release_order\n\n\ndef test_public_1():\n    assert release_order(['1.10.0', '1.2.0', '1.2.0-rc']) == ['1.2.0-rc','1.2.0','1.10.0']\n"
+  },
+  "editable": [
+    "release_order.py"
+  ],
+  "hidden": "from release_order import release_order\n\n\ndef test_acceptance_1():\n    seq = ['2.1.0-z', '2.1.0-rc.10', '2.1.0-rc.2', '2.1.0-rc', '2.1.0-3']\n    saved = seq.copy()\n    assert release_order(seq) == saved[::-1]\n    assert seq == saved\n\n\ndef test_acceptance_2():\n    seq = ['1.0.0+x', '1.0.0+a', '1.0.0-rc-x+abc', '1.0.0']\n    assert release_order(seq) == [seq[2], seq[0], seq[1], seq[3]]\n",
+  "reproduce": true
+}

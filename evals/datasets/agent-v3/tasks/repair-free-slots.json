@@ -1,0 +1,13 @@
+{
+  "kind": "python",
+  "prompt": "修改前先用 pytest 复现故障。修复 free_slots(calendars, start, end, duration, step)。每个日历为乱序忙碌区间列表，多人都空闲时才可开会。分钟用非负整数，区间均左闭右开，空忙碌区间忽略。候选起点必须是从当天 0 分起的 step 整数倍。返回 [start,end) 内能完整容纳 duration 分钟的所有起点，升序，候选之间允许重叠。duration 和 step 为正。日历列表为空时全程可用。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "free_slots.py": "def free_slots(calendars, start, end, duration, step):\n    return list(range(start, end, step))\n",
+    "test_public.py": "from free_slots import free_slots\n\n\ndef test_public_1():\n    assert free_slots([[(10,20)]], 0, 30, 10, 5) == [0,20]\n"
+  },
+  "editable": [
+    "free_slots.py"
+  ],
+  "hidden": "from free_slots import free_slots\n\n\ndef test_acceptance_1():\n    cals = [[(22,30),(1,8)],[(7,10),(19,19)]]\n    assert free_slots(cals, 3, 40, 7, 5) == [10,15,30]\n\n\ndef test_acceptance_2():\n    assert free_slots([], 1, 16, 6, 5) == [5,10]\n    assert free_slots([[(0,100)]], 20, 40, 5, 1) == []\n    assert free_slots([[]], 5, 5, 1, 1) == []\n",
+  "reproduce": true
+}

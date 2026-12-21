@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "扩展 project_fields(doc, paths, fallback)。按 paths 顺序逐条读取 JSON 数据，返回值列表。空路径指根，其余路径以 / 开头，按 / 分段，段内先把 ~1 解为 / 再把 ~0 解为 ~。字典按字符串键取值，列表仅接受 0 或无前导零的 ASCII 非负整数索引。缺键、越界、非法索引、穿过标量均用 fallback，已存在的 None、空值和 False 原样保留。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "project_fields.py": "def project_fields(doc, paths, fallback):\n    return [doc.get(p[1:], fallback) for p in paths]\n",
+    "test_public.py": "from project_fields import project_fields\n\n\ndef test_public_1():\n    assert project_fields({'x':2}, ['/x','/y'], 0) == [2,0]\n"
+  },
+  "editable": [
+    "project_fields.py"
+  ],
+  "hidden": "from project_fields import project_fields\n\n\ndef test_acceptance_1():\n    data = {'': {'a/b': [None, False]}, '~1': 3, '/': 4}\n    assert project_fields(data, ['', '//a~1b/0', '//a~1b/1', '/~01', '/~1'], '?') == [data, None, False, 3, 4]\n\n\ndef test_acceptance_2():\n    assert project_fields([{'01':0}], ['/0/01','/01','/-1','/0/01/k','/1','/٠'], '-') == [0,'-','-','-','-','-']\n"
+}

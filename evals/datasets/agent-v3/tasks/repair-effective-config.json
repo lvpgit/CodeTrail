@@ -1,0 +1,15 @@
+{
+  "kind": "python",
+  "prompt": "根据 profiles.md 中的规则修复 effective_config 模块及其依赖。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "effective_config.py": "from config_merge import overlay\n\n\ndef effective_config(defaults, profiles):\n    return overlay(defaults, profiles[-1]) if profiles else defaults\n",
+    "config_merge.py": "def overlay(base, patch):\n    return {**base, **patch}\n",
+    "test_public.py": "from effective_config import effective_config\n\n\ndef test_public_1():\n    assert effective_config({'a':{'x':1}},[{'b':2},{'a':{'z':3}}]) == {'a':{'x':1,'z':3},'b':2}\n",
+    "profiles.md": "修复 config_merge.overlay(base, patch) 和 effective_config(defaults, profiles)。字典递归合并，patch 的 None 表示删除对应键，不存在则忽略。字典覆盖非字典时以空字典为基底，空字典仍保留。其他值整体替换，包括空列表、0、False。profiles 是按先后应用的覆盖字典列表。两个函数的结果都必须与所有输入深度隔离，空 profiles 也一样。输入为 JSON 数据，顶层均为字典。\n"
+  },
+  "editable": [
+    "effective_config.py",
+    "config_merge.py"
+  ],
+  "hidden": "from effective_config import effective_config\n\n\ndef test_acceptance_1():\n    from config_merge import overlay\n    base = {'a':1, 'b':{'old':True}, 'keep':[3]}\n    patch = {'a':{'z':None},'b':{'old':None,'new':[0]},'del':None}\n    result = overlay(base, patch)\n    assert result == {'a':{},'b':{'new':[0]}, 'keep':[3]}\n    result['b']['new'].append(1)\n    result['keep'].clear()\n    assert patch['b']['new'] == [0] and base['keep'] == [3]\n\n\ndef test_acceptance_2():\n    d = {'a':[1]}\n    effective_config(d, [])['a'].clear()\n    assert d == {'a':[1]}\n    assert effective_config(d,[{'a':None},{'a':False,'b':[],'count':0}]) == {'a':False,'b':[],'count':0}\n"
+}

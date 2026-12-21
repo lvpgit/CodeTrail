@@ -11,6 +11,7 @@ from codetrail.tools.base import BaseTool, ToolRegistry, ToolResult
 # --- 具体工具实现 ---
 from codetrail.tools.ask_user_tool import AskUserTool
 from codetrail.tools.bash_tool import BashTool
+from codetrail.tools.extra_tests_tool import RunExtraTestsTool
 from codetrail.tools.file_edit_tool import FileEditTool
 from codetrail.tools.file_read_tool import FileReadTool
 from codetrail.tools.file_write_tool import FileWriteTool
@@ -21,7 +22,7 @@ from codetrail.tools.sub_agent_tool import SubAgentTool
 
 
 def create_tool_registry() -> ToolRegistry:
-    """创建包含全部 9 个内置工具的 ToolRegistry。
+    """为普通终端会话注册内置工具，让主模型按需选择调用。
 
     注册顺序决定工具 schema 在请求中的顺序，读取类工具排在前面。
     """
@@ -35,6 +36,7 @@ def create_tool_registry() -> ToolRegistry:
 
     # 写入或改变状态的工具
     registry.register(BashTool())
+    registry.register(RunExtraTestsTool())
     registry.register(FileWriteTool())
     registry.register(FileEditTool())
 
@@ -62,6 +64,7 @@ __all__ = [
     "GlobTool",
     "GrepTool",
     "ListDirTool",
+    "RunExtraTestsTool",
     "SubAgentTool",
     # 工厂方法
     "create_tool_registry",

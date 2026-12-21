@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "扩展 commit_offsets(starts, acks)。starts 是分区到下一条待提交整数偏移的字典，未知分区从 0 开始。acks 为 (分区, 已处理偏移) 列表，可能乱序、重复或过期。每次确认后仅推进该分区连续完成的前缀，保留缺口之后的确认。返回每步该分区新的下一条待提交位置列表。不能改变 starts。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "commit_offsets.py": "def commit_offsets(starts, acks):\n    return [offset + 1 for part, offset in acks]\n",
+    "test_public.py": "from commit_offsets import commit_offsets\n\n\ndef test_public_1():\n    assert commit_offsets({'a':3},[('a',3),('a',4)]) == [4,5]\n"
+  },
+  "editable": [
+    "commit_offsets.py"
+  ],
+  "hidden": "from commit_offsets import commit_offsets\n\n\ndef test_acceptance_1():\n    starts = {'x':4}\n    assert commit_offsets(starts,[('x',6),('x',3),('x',5),('x',6),('x',4),('x',4)]) == [4,4,4,4,7,7]\n    assert starts == {'x':4}\n\n\ndef test_acceptance_2():\n    assert commit_offsets({}, [('x',1),('y',0),('x',0),('y',2)]) == [0,1,2,1]\n"
+}

@@ -120,8 +120,14 @@ async def request_model(
     client: APIClient, role: str, *, on_event: Callable[[StreamEvent], None] | None = None,
     **request: Any,
 ) -> AssistantResponse | None:
-    """消费一次完整的流。主循环、摘要、子任务统一按本次响应统计用量。"""
+    """返回一次请求的完整响应，并在轨迹中区分请求的输出上限与实际用量。"""
     with span("model", role=role) as step:
+        # 子 Agent 未显式传上限时，真实客户端会沿用共享配置。回放可能没有客户端配置。
+        limit = request.get("max_tokens")
+        if limit is None and getattr(client, "settings", None) is not None:
+            limit = client.settings.max_tokens
+        if limit is not None:
+            step.data["max_tokens"] = limit
         response = None
         async for event in client.stream_message(**request):
             if on_event:

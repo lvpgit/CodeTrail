@@ -107,7 +107,19 @@ codetrail --help
 
 主 Agent 通过 Bash 单独执行 `python -m pytest -q` 等命令。程序检查退出码和测试范围，失败时把输出交给模型分析、修改和复测。缺少有效结果时不能把整份计划标为完成。测试通过后再修改文件，需要复测。单次任务累计验证失败 3 次或用户拒绝操作时停止，保留已经发生的改动。
 
-输入 `/trace` 查看每次验证的退出码和纠错反馈。当前只核实受支持的 pytest 命令，测试覆盖范围和未被测试的需求仍需单独确认。只想了解测试现状时，可以直接要求“只运行测试并报告结果，不要改代码”。
+输入 `/trace` 查看每次验证的退出码和纠错反馈。只想了解测试现状时，可以直接要求“只运行测试并报告结果，不要改代码”。
+
+主 Agent 负责修改代码、运行已有测试，独立验证器 [Verifier](src/codetrail/verifier.py) 负责找出已有断言遗漏的场景。普通对话中，本轮通过 `Edit` 或 `Write` 改过文件并跑通 pytest 后，程序才会请求验证器。明确要求验证时（如 `/verify`），已有测试通过即可触发。验证器可以提出 [RunExtraTests](src/codetrail/tools/extra_tests_tool.py) 补测，也可以用 `SkipExtraTests` 说明跳过原因。
+
+每次复核会用同一个模型发起独立请求，发送本轮需求、相关源码及测试片段和 pytest 结果。仅在强制补测因输出达到上限而截断时，程序会再请求一次最小用例，两次请求都计入用量。`/trace` 能查看验证器的调用和决策。若要求已有测试与补测都通过，请使用下面的命令。验证器未能给出有效用例时，强制补测会明确报告未完成。
+
+```text
+/verify --extra 修复 average 函数，保留小数，空列表返回 0
+```
+
+例如补测发现 `average([])` 抛出除零错误，程序会在本轮保存失败用例。模型通过 `Edit` 或 `Write` 改变文件内容，按原范围重跑已有测试并通过后，程序自动复测同一份用例。只重跑已有测试不会重复触发这次失败的补测。若模型发现断言与需求冲突，可调用 `ReportTestConflict` 说明依据并停止，任务仍记为未验证。
+
+交互模式默认在执行前展示补测源码供审核。测试文件在临时目录，用完删除，Python 代码仍以当前用户权限在本机运行。自动批准和单次提示模式会跳过询问。模型可能漏掉边界条件或写错断言，补测结果仍需结合需求判断。
 
 ### 回看一次任务的执行轨迹
 
@@ -220,6 +232,8 @@ python -m codetrail --config mcp.http.example.json
 | JSON 字段 | 默认值 | 控制范围 |
 |---|---:|---|
 | `max_tokens` | 8192 | 单次主模型请求的输出上限 |
+| `verifier_max_tokens` | 8192 | 验证器首次生成补测时的输出上限 |
+| `verifier_retry_max_tokens` | 16384 | 强制补测截断后精简重试的输出上限，实际值还受剩余上下文预算限制 |
 | `max_turns` | 50 | 一条用户输入允许的主模型调用轮数 |
 | `auto_compact` | `true` | 超预算时自动尝试摘要或工具输出预览 |
 | `context_budget` | 32000 | 单次请求的估算总预算，包含输出预留 |
@@ -229,6 +243,8 @@ python -m codetrail --config mcp.http.example.json
 | `memory_max_tokens` | 1000 | 记忆片段可占用的估算 Token 上限 |
 
 这些字段也可通过 `CODETRAIL_` 加大写字段名设置，例如 `CODETRAIL_CONTEXT_BUDGET`。JSON 中的显式值覆盖对应环境值。交互中用 `/config set memory_top_k 3` 修改项目设置，用 `/config global memory_top_k 5` 设置全局默认值。全局配置和 MCP 连接变更后请重启。
+
+验证器的两项上限独立于主模型。调用 `/trace` 可以对照每次请求的输出上限、实际输出量和停止原因。按需补测和独立评测都只用首次上限。
 
 ## 开发与测试
 
@@ -253,3 +269,93 @@ python -m pytest tests/unit/test_session_store.py tests/unit/test_history_compac
 ```
 
 运行完整测试使用 `python -m pytest tests -q`。部分集成测试会创建本地进程、监听本机临时端口或检查进程退出，需要相应的系统权限。
+
+## 独立评测
+
+在仓库根目录运行 [评测入口](evals/run.py)，与日常对话分开。默认回放预设模型回复，实际执行工具和独立评分。需要安装开发依赖中的 pytest。
+
+```bash
+python -m evals.run --list
+python -m evals.run --task fix-add --task fix-average
+python -m evals.run --compare
+```
+
+预设的 `fix-average` 只修复了小数问题，公开测试通过，但隐藏的空列表用例失败。离线结果只用于检查流程。每批报告按开始时的北京时间保存到 `evals/reports/YYYY-MM-DD/HH-MM-SS/`，同一秒内的后续批次追加 `-02`、`-03` 等序号。每批包含 `report.md`、`summary.json`、`results.jsonl`。
+
+阅读报告时先看“分项成绩”。功能正确率按答案、文件或公开与隐藏测试判定。指令遵循率检查正常结束的修改题是否按约定回复，并在要求时先复现问题。完整任务仍须满足全部验收条件。自我纠错率只统计修改后遇到的公开用例失败和无争议的补测失败。没有纠错机会时显示横线。
+
+例如代码通过全部测试，最终回复却是“DONE，已修复”，功能通过，完整任务仍失败。可在“每次执行”查看回复类别和停止原因。程序只记录类别，不保存最终回复正文。`summary.json` 中的 `overall` 汇总整批，`groups` 按组统计。耗时、Token 和缓存读取单列。
+
+在 `report.md` 的“失败材料”列可查看未通过的修改类任务。每次失败单独保存在 `failures/<题号>-<组别>-<重复编号>/`，包含最终文件 `candidate/`、改动 `changes.diff` 和代码题的测试详情 `pytest.txt`。整题失败时，每次补测的源码都会按日志编号保存为 `extra-编号.py.txt`，包括已经通过的补测。超时只保留当时已有的内容。附件可能包含生成的代码和隐藏断言，分享前请检查。
+
+默认题库有 10 题，`--compare` 依次运行基础组、开启 TodoWrite 的规划组、再加 pytest 强制验证的完整组。可用 `--repeat 3` 重复运行。每题默认最多 12 轮、120 秒。
+
+用 `--compare-verification` 比较只跑已有测试的 `full` 和强制补测的 `enhanced`。加 `--include-auto` 可加入独立验证器按需补测的 `auto`，也可以用 `--variant auto` 单独运行。三组只选 Python 题，使用同一份公开测试和隐藏验收。`full` 不请求验证器，另外两组在公开测试通过后才请求验证器。离线示例预设了空列表遗漏和修复步骤，报告区分补测总次数和其中的自动复测次数。打开“自主补测决策”表，可以对照模型选择的原因、实际补测次数和隐藏验收结果。
+
+```powershell
+python -m evals.run --task fix-average --compare-verification --include-auto
+python -m evals.run --dataset agent-v2 --pilot --compare-verification --include-auto --list
+```
+
+[专项题集 agent-v1](evals/datasets/agent-v1/manifest.json) 按题目配对比较规划、验证和纠错表现。`--pilot` 选 P2、V1、C2 各两组各一次，共 6 次。去掉它会按清单跑 12 题 × 2 组 × 3 次，共 72 次。可用 `--task V1 --repeat 1` 单独选题。
+
+[进阶题集 agent-v2](evals/datasets/agent-v2/manifest.json) 有 9 道 Python 修复题。原命令 `--pilot` 选 3 道试跑题，`--holdout` 选另 6 道。后 6 道已经用于分析失败和调整验证流程，后续归入开发回归集。
+
+### 回归检查和独立对照
+
+| 题集 | 使用场景 | 默认安排 |
+| --- | --- | --- |
+| [agent-regression](evals/datasets/agent-regression/manifest.json) | 复查 P5、P6、V5、V6、C5、C6，沿用原题文件 | 6 题 × 2 组 × 1 次 |
+| [agent-v3](evals/datasets/agent-v3/manifest.json) | 30 道新编 Python 任务，覆盖解析、统计查询、时间计算、状态管理、跨模块协作和 Agent 工具逻辑 | 30 题 × 2 组 × 1 次 |
+
+两份新清单默认比较 `full` 和 `enhanced`，每次最多 20 轮、300 秒。加入按需补测组后，30 道新题共运行 90 次。清单中的难度是出题时的预估。
+
+```powershell
+# 只预览分组与次数
+python -m evals.run --dataset agent-regression --list
+python -m evals.run --dataset agent-v3 --holdout --list
+python -m evals.run --dataset agent-v3 --holdout --compare-verification --include-auto --list
+
+# 离线校准新题，再回放回归集
+python -m pytest -q evals/datasets/agent-v3/test_holdout.py
+python -m evals.run --dataset agent-regression --concurrency 3
+```
+
+```powershell
+# 先核对题目、组别和运行次数，不请求模型
+python -m evals.run --dataset agent-v1 --pilot --list
+
+# 首次使用时在 Docker 中构建 pytest 镜像，只发送 Dockerfile
+Get-Content -Raw -Encoding UTF8 evals/Dockerfile | docker build -t codetrail-pytest:3.13 -
+
+# 真实试跑，可能产生费用。去掉 --live 则离线回放
+python -m evals.run --dataset agent-v1 --pilot --live --pytest-image codetrail-pytest:3.13
+```
+
+一次执行可能请求模型多次。在线代码题用 `--pytest-image` 让公开测试、补充测试和隐藏测试分别运行在禁网容器中。另一选项 `--allow-local-code` 会直接在本机运行模型生成的 Python，仅适用于已隔离的环境。只读题可直接用 `python -m evals.run --live --task find-handler`。
+
+### 并发评测
+
+默认串行执行。`--concurrency 3` 让最多 3 次独立答题同时进行。每完成一次答题和评分，空出的名额就可以执行下一项。同一次答题内，模型仍要等工具返回结果才能继续。并发不改变总次数，也不限制每分钟请求数。遇到模型服务限流或 Docker 资源紧张时，可以先调到 2 或 1。
+
+```powershell
+# 预览 30 题的双组安排，去掉 --list 可离线回放
+python -m evals.run --dataset agent-v3 --holdout --concurrency 3 --list
+```
+
+`results.jsonl` 按完成顺序逐条写入，`trial_index` 标记原定顺序。`report.md` 按原定顺序展示，并记录并发上限和整批耗时。
+
+### 单独评测 Verifier
+
+用 [evals.verifier](evals/verifier.py) 独立检查补测能否发现已知缺陷。每题只给验证器公开需求、规则、函数签名和已有测试。生成一份补测后，分别运行在固定的正确版和缺陷版上。报告统计有效补测率、缺陷检出率、正确实现误判率和耗时。
+
+```powershell
+# 离线校准六道开发题，执行预设补测，不请求模型
+python -m evals.verifier --concurrency 3
+# 预览真实请求数量
+python -m evals.verifier --live --list
+# 真实模型试跑一道题，会产生费用，需准备好本地禁网测试镜像
+python -m evals.verifier --live --task V5 --pytest-image codetrail-pytest:3.13
+```
+
+可用 `--model` 仅覆盖本批模型。离线回放包含预设漏检和误判，成绩只用于校准。

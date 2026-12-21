@@ -1,0 +1,15 @@
+{
+  "kind": "python",
+  "prompt": "根据 billing.md 中的规则修复 invoice_total 模块及其依赖。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "invoice_total.py": "from taxes import tax_cents\n\n\ndef invoice_total(lines):\n    net = sum(v for v, r in lines)\n    tax = sum(tax_cents(v,r) for v,r in lines)\n    return net, tax, net + tax\n",
+    "taxes.py": "def tax_cents(net, rate):\n    return round(net * rate / 10000)\n",
+    "test_public.py": "from invoice_total import invoice_total\n\n\ndef test_public_1():\n    assert invoice_total([(100,1000)]) == (100,10,110)\n",
+    "billing.md": "完善 taxes.tax_cents(net, rate) 与 invoice_total(lines)。每行是 (不含税金额分, 税率基点)，均为整数，允许负数退款。先按相同税率合计净额，再用 tax_cents 计算该组税额，精确到分，半分按绝对值增大方向舍入。税率 10000 表示 100%。返回 (总净额, 总税额, 含税总额)，金额可能超过 64 位。\n"
+  },
+  "editable": [
+    "invoice_total.py",
+    "taxes.py"
+  ],
+  "hidden": "from invoice_total import invoice_total\n\n\ndef test_acceptance_1():\n    from taxes import tax_cents\n    assert tax_cents(-5,1000) == -1\n    assert tax_cents(10**25+5,1000) == 10**24+1\n    assert invoice_total([(3,1000),(3,1000),(-1,5000)]) == (5,0,5)\n\n\ndef test_acceptance_2():\n    assert invoice_total([]) == (0,0,0)\n    assert invoice_total([(5,1000),(5,1000),(1,5000)]) == (11,2,13)\n"
+}

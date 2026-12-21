@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "扩展 schedule_due(jobs, now, limit)。jobs 是 (唯一名称, 首次时刻, 正整数周期, 上次已执行的计划时刻或 None) 列表，时刻均为整数。从首次时刻开始按固定周期生成计划时间，只保留晚于上次执行且不晚于 now 的计划。全局按时间升序，同刻按 jobs 输入顺序。返回最早的最多 limit 个 (名称, 计划时间)，limit 非负，不能按每个任务单独限额。停机跨度可达 10**12，要求按需生成。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "schedule_due.py": "def schedule_due(jobs, now, limit):\n    return [(name, start) for name, start, period, last in jobs if start <= now][:limit]\n",
+    "test_public.py": "from schedule_due import schedule_due\n\n\ndef test_public_1():\n    assert schedule_due([('j',1,5,None)], 3, 2) == [('j',1)]\n"
+  },
+  "editable": [
+    "schedule_due.py"
+  ],
+  "hidden": "from schedule_due import schedule_due\n\n\ndef test_acceptance_1():\n    jobs = [('z',0,3,0),('a',3,1,None),('m',7,2,7)]\n    assert schedule_due(jobs, 6, 5) == [('z',3),('a',3),('a',4),('a',5),('z',6)]\n\n\ndef test_acceptance_2():\n    assert schedule_due([('n',2,1,10**12-1)],10**12,2) == [('n',10**12)]\n    assert schedule_due([('x',2,4,None)],1,5) == []\n    assert schedule_due([('x',2,4,None)],6,0) == []\n"
+}

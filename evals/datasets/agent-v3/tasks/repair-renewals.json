@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "完善 renewals(first, count)。首期日期和输出日期均为 YYYY-MM-DD。返回含首期的连续 count 个按月续费日期，count 为非负整数。每个月都取首期的日号，该月没有该日时取最后一天，不能将临时调整延续到后续月份。日期均在有效范围。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "renewals.py": "def renewals(first, count):\n    return [first] * count\n",
+    "test_public.py": "from renewals import renewals\n\n\ndef test_public_1():\n    assert renewals('2025-05-03', 1) == ['2025-05-03']\n    assert renewals('2025-05-03', 0) == []\n"
+  },
+  "editable": [
+    "renewals.py"
+  ],
+  "hidden": "from renewals import renewals\n\n\ndef test_acceptance_1():\n    assert renewals('2023-12-31',4) == ['2023-12-31','2024-01-31','2024-02-29','2024-03-31']\n    assert renewals('2025-01-30',3) == ['2025-01-30','2025-02-28','2025-03-30']\n\n\ndef test_acceptance_2():\n    assert renewals('2024-02-29',2)[1] == '2024-03-29'\n"
+}

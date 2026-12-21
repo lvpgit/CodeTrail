@@ -1,0 +1,13 @@
+{
+  "kind": "python",
+  "prompt": "修改前先用 pytest 复现故障。修复 coalesce_calls(calls)。calls 是 (唯一 ID, 工具名, JSON 参数字典, 是否只读) 列表。相邻两次写操作之间，同名且参数相同的只读调用只执行最早一条。字典各层键顺序无关，数组顺序有意义，布尔与整数不同，参数只含字符串键及字符串、布尔、整数、null、数组和对象。写操作永远独立执行并清空之前的合并记录。返回每条输入实际复用的调用 ID 列表，包括自身。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "coalesce_calls.py": "def coalesce_calls(calls):\n    return [key for key, tool, params, readonly in calls]\n",
+    "test_public.py": "from coalesce_calls import coalesce_calls\n\n\ndef test_public_1():\n    assert coalesce_calls([('a','read',{'x':1},True),('b','read',{'x':1},True)]) == ['a','a']\n"
+  },
+  "editable": [
+    "coalesce_calls.py"
+  ],
+  "hidden": "from coalesce_calls import coalesce_calls\n\n\ndef test_acceptance_1():\n    rows = [('a','read',{},True),('b','save',{},False),('c','save',{},False),('d','read',{},True),('e','read',{},True)]\n    assert coalesce_calls(rows) == ['a','b','c','d','d']\n\n\ndef test_acceptance_2():\n    rows = [('a','r',{'p':{'a':1,'z':2}},True), ('b','r',{'p':{'z':2,'a':1}},True), ('c','r',{'p':{'a':True,'z':2}},True)]\n    assert coalesce_calls(rows) == ['a','a','c']\n    assert coalesce_calls([(i,n,{'x':x},True) for i,(n,x) in enumerate([('r',[1,2]),('r',[2,1]),('s',[1,2])])]) == [0,1,2]\n",
+  "reproduce": true
+}

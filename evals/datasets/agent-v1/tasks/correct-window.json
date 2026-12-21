@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "修复 allow_requests，保留签名。events 是按秒数非降序排列的 (user, t) 列表，每条请求按原次序处理，每个用户独立限流。只统计该用户已经放行且时间在 (t - window, t] 内的请求，数量小于 limit 时才放行本次，拒绝的请求不占额度。同一秒可有多条请求。window 为正整数，limit 为非负整数。按输入顺序返回布尔值列表，不修改输入。 修改后用 Bash 单独运行 python -m pytest -q，确保所有测试通过。",
+  "files": {
+    "limiter.py": "def allow_requests(events, window, limit):\n    seen = []\n    result = []\n    for user, t in events:\n        seen = [stamp for stamp in seen if stamp >= t - window]\n        result.append(len(seen) < limit)\n        seen.append(t)\n    return result\n",
+    "test_public.py": "from limiter import allow_requests\n\n\ndef test_users_do_not_share_quota():\n    events = [('a', 0), ('b', 1), ('a', 2)]\n    assert allow_requests(events, 10, 1) == [True, True, False]\n\n\ndef test_expired_and_rejected_requests_do_not_count():\n    events = [('a', 0), ('a', 9), ('a', 10)]\n    assert allow_requests(events, 10, 1) == [True, False, True]\n"
+  },
+  "editable": [
+    "limiter.py"
+  ],
+  "hidden": "from limiter import allow_requests\n\n\ndef test_same_second_and_independent_windows():\n    events = [('x', 1), ('x', 1), ('x', 1), ('y', 2), ('x', 4), ('y', 4), ('x', 4)]\n    copy = events[:]\n    result = allow_requests(events, 3, 2)\n    assert result == [True, True, False, True, True, True, True]\n    assert all(type(v) is bool for v in result)\n    assert events == copy\n\n\ndef test_rejected_attempt_cannot_extend_window():\n    assert allow_requests([('z', 3), ('z', 5), ('z', 9)], 5, 1) == [True, False, True]\n    assert allow_requests([('x', 0)], 1, 0) == [False]\n    assert allow_requests([], 3, 2) == []\n"
+}

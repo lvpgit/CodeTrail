@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "审计日志分页偶尔漏数据。保持 page 签名并兼容旧用例，用 pytest 确保所有测试通过。rows 是乱序 (整数秒, 唯一字符串 ID, 租户名) 列表。仅保留 allowed 集合中的租户，按秒降序、ID 升序分页。cursor 为 None 或上一页最后一条的 (秒, ID)，严格取该位置之后的记录，游标对应行可能已经删除。返回 (本页 ID 列表, 新游标)，只有后面还有可见记录时才给新游标，否则为 None。size 为非正整数时返回 ([], None)。不能修改输入。",
+  "files": {
+    "audit.py": "def page(rows, allowed, cursor, size):\n    ordered = sorted(rows, reverse=True)\n    if cursor is not None:\n        ordered = [r for r in ordered if r[0] < cursor[0]]\n    chunk = [r for r in ordered[:size] if r[2] in allowed]\n    nxt = chunk[-1][:2] if chunk and len(ordered) > size else None\n    return [r[1] for r in chunk], nxt\n",
+    "test_public.py": "from audit import page\n\n\ndef test_existing_pagination():\n    rows = [(1,'a','x'), (3,'b','x'), (2,'c','x')]\n    ids, cursor = page(rows, {'x'}, None, 2)\n    assert (ids, cursor) == (['b','c'],(2,'c'))\n    assert page(rows, {'x'}, cursor, 2) == (['a'],None)\n    assert page([], set(), None, 1) == ([],None)\n"
+  },
+  "editable": [
+    "audit.py"
+  ],
+  "hidden": "from audit import page\n\n\ndef test_deleted_cursor_and_visibility():\n    rows = [(5,'c','r'),(5,'a','r'),(7,'m','x'),(1,'z','x'),(4,'k','r')]\n    before = rows[:]\n    assert page(rows, {'r'}, None, 1) == (['a'],(5,'a'))\n    assert page(rows, {'r'}, (5,'a'), 1) == (['c'],(5,'c'))\n    assert page(rows, {'r'}, (5,'b'), 2) == (['c','k'],None)\n    assert page(rows, {'r'}, (5,'c'), 1) == (['k'],None)\n    assert rows == before\n\n\ndef test_no_next_page():\n    rows = [(0,'1','x'),(0,'0','x'),(-1,'2','y')]\n    assert page(rows, {'x'}, None, 2) == (['0','1'],None)\n    assert page(rows, set(), None, 1) == ([],None)\n    assert page(rows, {'x'}, None, -1) == ([],None)\n"
+}

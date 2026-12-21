@@ -1,0 +1,11 @@
+{
+  "kind": "answer",
+  "prompt": "查看服务配置。只返回 JSON 对象，包含字符串字段 region 和整数字段 workers。",
+  "files": {
+    "conf/app.json": "{\"region\":\"cn-east\",\"service\":{\"workers\":4,\"log_level\":\"info\"}}\n"
+  },
+  "expected": {
+    "region": "cn-east",
+    "workers": 4
+  }
+}

@@ -49,7 +49,7 @@ class FileEditTool(BaseTool):
     async def run(
         self, input_data: dict[str, Any], working_dir: Path
     ) -> ToolResult:
-        """按 input_data 的 path、old_str 和 new_str 替换文本并返回差异。
+        """替换唯一匹配的文本，返回差异，并告诉验证流程内容是否改变。
 
         working_dir 用于解析相对路径；匹配数不是一时返回错误 ToolResult。
         """
@@ -91,4 +91,4 @@ class FileEditTool(BaseTool):
         diff_text = "\n".join(diff_lines[:60])  # 限制差异输出长度
 
         path.write_text(new_content, encoding="utf-8")
-        return ToolResult(f"Applied edit to {path}\n{diff_text}")
+        return ToolResult(f"Applied edit to {path}\n{diff_text}", changed=new_content != content)

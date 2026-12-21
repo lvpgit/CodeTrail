@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "修改 should_retry 的返回值，保留签名。status 为整数，只有 429 或 500 到 599（含两端）允许重试。used 表示已经重试的次数，limit 表示最多能重试的次数，两者均为非负整数。只有还有剩余额度时才返回 True，其余情况返回 False。 修改后用 Bash 单独运行 python -m pytest -q，确保所有测试通过。",
+  "files": {
+    "retry.py": "def should_retry(status, used, limit):\n    return status >= 500 and used <= limit\n",
+    "test_public.py": "from retry import should_retry\n\n\ndef test_common_statuses():\n    assert should_retry(429, 0, 2) is True\n    assert should_retry(503, 1, 2) is True\n    assert should_retry(503, 2, 2) is False\n    assert should_retry(404, 0, 2) is False\n"
+  },
+  "editable": [
+    "retry.py"
+  ],
+  "hidden": "from retry import should_retry\n\n\ndef test_limits_and_status_boundaries():\n    for code in (408, 429, 499, 500, 599, 600):\n        assert should_retry(code, 0, 0) is False\n        assert should_retry(code, 3, 2) is False\n        assert should_retry(code, 1, 2) is (code in {429, 500, 599})\n"
+}

@@ -65,7 +65,7 @@ class TodoWriteTool(BaseTool):
         ):
             annotate(verification="plan_blocked")
             return ToolResult(
-                "Verification pending. Leave the test step open until pytest passes.",
+                "Verification pending. Leave the test step open until all required checks pass.",
                 is_error=True,
             )
 

@@ -41,6 +41,21 @@ def latest(app):
     return json.loads(app.trace_store.recent()[0]["payload"])
 
 
+def test_config_displays_and_updates_verifier_limits(repl, monkeypatch, tmp_path):
+    """在临时项目修改验证器预算，检查当前会话立即生效且配置表能看到两项上限。"""
+    monkeypatch.setattr("codetrail.codetrail_config.GLOBAL_CONFIG_PATH", tmp_path / "global.json")
+    repl._handle_command("/config set verifier_max_tokens 2048")
+    repl._handle_command("/config set verifier_retry_max_tokens 4096")
+    repl.console.file.seek(0)
+    repl.console.file.truncate()
+    repl._handle_command("/config")
+    output = repl.console.file.getvalue()
+    assert "verifier_max_tokens" in output and "verifier_retry_max_tokens" in output
+    assert repl.settings.verifier_max_tokens == 2048
+    assert repl.settings.verifier_retry_max_tokens == 4096
+    assert repl.settings.max_tokens == 1024
+
+
 async def test_chat_trace_counts_calls_once_and_does_not_save_content(repl, settings):
     settings.memory_top_k = 1
     for key in ("one", "two"):
@@ -59,14 +74,16 @@ async def test_chat_trace_counts_calls_once_and_does_not_save_content(repl, sett
     root = latest(repl)
     assert root["status"] == "end_turn"
     prepare, memory, first, tool, last = root["children"]
-    assert prepare["data"]["tools"] == len(repl.registry.all_tools)
+    assert prepare["data"]["tools"] == len(repl.agent.main_tools)
     assert memory["data"] == {"matched": 2, "selected": 1}
     assert first["data"]["stop"] == "tool_use" and last["data"]["stop"] == "end_turn"
+    assert first["data"]["max_tokens"] == last["data"]["max_tokens"] == settings.max_tokens
     assert first["data"]["tools"] == ["Read"] and last["data"]["has_text"]
     assert tool["data"] == {"name": "Read", "call_id": "read-1"}
     assert 0 <= first["start_ms"] <= tool["start_ms"] <= last["start_ms"] <= root["duration_ms"]
     output = repl.console.file.getvalue().split("Trace #")[-1]
     assert "2 model calls · in 30 / out 13" in output
+    assert f"输出上限 {settings.max_tokens}" in output
     assert "model/main" not in output and "PRIVATE" not in output
     events = [
         "模型请求 #1", "模型回复 #1", "请求调用 Read", "工具执行",
@@ -162,7 +179,7 @@ async def test_summary_and_budget(repl, settings, manual):
         item for _ in range(4)
         for item in (make_user_message("x" * 1200), {"role": "assistant", "content": "ok"})
     ]
-    tools = tools_to_api_schema(repl.registry.all_tools)
+    tools = tools_to_api_schema(repl.agent.main_tools)
     settings.context_budget = estimate_context(repl.agent.messages, "system", tools, 1024)
     repl.agent.client = MockAPIClient([make_text_response("brief"), make_text_response("ok")])
     repl._get_input = AsyncMock(side_effect=["/compact" if manual else "continue", None])
@@ -230,7 +247,7 @@ async def test_trace_storage_failure_does_not_change_task(repl, monkeypatch, cap
 
 async def test_preview_and_turn_limit(repl, settings):
     settings.max_turns = 2
-    tools = tools_to_api_schema(repl.registry.all_tools)
+    tools = tools_to_api_schema(repl.agent.main_tools)
     settings.context_budget = estimate_context([], "system", tools, settings.max_tokens) + 800
     (settings.working_dir / "large.txt").write_text("large line\n" * 1200)
     repl.agent.client = MockAPIClient([

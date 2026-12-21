@@ -1,0 +1,88 @@
+{
+  "plan-context": {
+    "correct": {
+      "rounds.py": "def split_rounds(messages):\n    groups = []\n    for msg in messages:\n        if msg['role'] == 'user':\n            groups.append([])\n        if groups:\n            groups[-1].append(msg)\n    return groups\n",
+      "protocol.py": "def valid(group):\n    if not group or group[0]['role'] != 'user':\n        return False\n    pending = set()\n    for i, msg in enumerate(group[1:], 1):\n        if pending:\n            if msg['role'] != 'tool' or msg['id'] not in pending:\n                return False\n            pending.remove(msg['id'])\n        elif msg['role'] == 'assistant':\n            pending = set(msg.get('calls', []))\n            if not pending:\n                return i == len(group) - 1\n        else:\n            return False\n    return False\n",
+      "context.py": "from rounds import split_rounds\nfrom protocol import valid\n\n\ndef restore(messages, budget, reserve):\n    left = budget - reserve\n    kept = []\n    for group in reversed(split_rounds(messages)):\n        if not valid(group):\n            continue\n        cost = sum(msg['cost'] for msg in group)\n        if cost > left:\n            break\n        left -= cost\n        kept.append(group)\n    return [msg for group in reversed(kept) for msg in group]\n"
+    },
+    "incomplete": {
+      "rounds.py": "def split_rounds(messages):\n    groups = []\n    for msg in messages:\n        if msg['role'] == 'user':\n            groups.append([])\n        if groups:\n            groups[-1].append(msg)\n    return groups\n",
+      "protocol.py": "def valid(group):\n    if not group or group[0]['role'] != 'user':\n        return False\n    pending = set()\n    for i, msg in enumerate(group[1:], 1):\n        if pending:\n            if msg['role'] != 'tool' or msg['id'] not in pending:\n                return False\n            pending.remove(msg['id'])\n        elif msg['role'] == 'assistant':\n            pending = set(msg.get('calls', []))\n            if not pending:\n                return i == len(group) - 1\n        else:\n            return False\n    return False\n",
+      "context.py": "from rounds import split_rounds\nfrom protocol import valid\n\n\ndef restore(messages, budget, reserve):\n    left = budget - reserve\n    kept = []\n    for group in reversed(split_rounds(messages)):\n        if not valid(group):\n            continue\n        cost = sum(msg['cost'] for msg in group)\n        if cost > left:\n            continue\n        left -= cost\n        kept.append(group)\n    return [msg for group in reversed(kept) for msg in group]\n"
+    }
+  },
+  "plan-waves": {
+    "correct": {
+      "dependencies.py": "def ready(jobs, done):\n    return [job for job in jobs if job['id'] not in done and set(job['after']) <= done]\n",
+      "batch.py": "def choose(candidates, width):\n    result = []\n    for job in candidates[:width]:\n        if job['write']:\n            return result or [job]\n        result.append(job)\n    return result\n",
+      "scheduler.py": "from dependencies import ready\nfrom batch import choose\n\n\ndef schedule(jobs, width):\n    done = set()\n    batches = []\n    while batch := choose(ready(jobs, done), width):\n        ids = [job['id'] for job in batch]\n        done.update(ids)\n        batches.append(ids)\n    return batches, [job['id'] for job in jobs if job['id'] not in done]\n"
+    },
+    "incomplete": {
+      "dependencies.py": "def ready(jobs, done):\n    return [job for job in jobs if job['id'] not in done and (set(job['after']) & {j['id'] for j in jobs}) <= done]\n",
+      "batch.py": "def choose(candidates, width):\n    result = []\n    for job in candidates[:width]:\n        if job['write']:\n            return result or [job]\n        result.append(job)\n    return result\n",
+      "scheduler.py": "from dependencies import ready\nfrom batch import choose\n\n\ndef schedule(jobs, width):\n    done = set()\n    batches = []\n    while batch := choose(ready(jobs, done), width):\n        ids = [job['id'] for job in batch]\n        done.update(ids)\n        batches.append(ids)\n    return batches, [job['id'] for job in jobs if job['id'] not in done]\n"
+    }
+  },
+  "plan-fusion": {
+    "correct": {
+      "ranks.py": "def ranks(ids, allowed):\n    result = {}\n    for key in ids:\n        if key in allowed and key not in result:\n            result[key] = len(result) + 1\n    return result\n",
+      "fusion.py": "from fractions import Fraction\nfrom ranks import ranks\n\n\ndef order(left, right, allowed):\n    a, b = ranks(left, allowed), ranks(right, allowed)\n\n    def sort_key(key):\n        places = [route[key] for route in (a, b) if key in route]\n        return -sum(Fraction(1, n) for n in places), min(places), key\n\n    return sorted(a.keys() | b.keys(), key=sort_key)\n",
+      "search.py": "from fusion import order\n\n\ndef search(left, right, sources, k):\n    found = []\n    seen = set()\n    for key in order(left, right, sources):\n        if len(found) >= k:\n            break\n        if sources[key] not in seen:\n            seen.add(sources[key])\n            found.append(key)\n    return found\n"
+    },
+    "incomplete": {
+      "ranks.py": "def ranks(ids, allowed):\n    result = {}\n    for key in ids:\n        if key in allowed and key not in result:\n            result[key] = len(result) + 1\n    return result\n",
+      "fusion.py": "from fractions import Fraction\nfrom ranks import ranks\n\n\ndef order(left, right, allowed):\n    a, b = ranks(left, allowed), ranks(right, allowed)\n\n    def sort_key(key):\n        places = [route[key] for route in (a, b) if key in route]\n        return -sum(Fraction(1, n) for n in places), min(places), key\n\n    return sorted(a.keys() | b.keys(), key=sort_key)\n",
+      "search.py": "from fusion import order\n\n\ndef search(left, right, sources, k):\n    found = []\n    seen = set()\n    for key in order(left, right, sources)[:max(k, 0)]:\n        if len(found) >= k:\n            break\n        if sources[key] not in seen:\n            seen.add(sources[key])\n            found.append(key)\n    return found\n"
+    }
+  },
+  "verify-cache": {
+    "correct": {
+      "expiry.py": "def alive(deadline, now):\n    return deadline is None or now < deadline\n",
+      "cache.py": "from expiry import alive\n\n\ndef run(capacity, operations):\n    items = {}\n    results = []\n    for t, op, key, value, ttl in operations:\n        items = {k: v for k, v in items.items() if alive(v[1], t)}\n        old = items.pop(key, None)\n        if op == 'get':\n            results.append(old[0] if old else None)\n            if old:\n                items[key] = old\n        elif ttl != 0 and capacity:\n            items[key] = (value, None if ttl is None else t + ttl)\n            if len(items) > capacity:\n                del items[next(iter(items))]\n    return results\n"
+    },
+    "incomplete": {
+      "expiry.py": "def alive(deadline, now):\n    return deadline is None or now <= deadline\n",
+      "cache.py": "from expiry import alive\n\n\ndef run(capacity, operations):\n    items = {}\n    results = []\n    for t, op, key, value, ttl in operations:\n        items = {k: v for k, v in items.items() if alive(v[1], t)}\n        old = items.pop(key, None)\n        if op == 'get':\n            results.append(old[0] if old else None)\n            if old:\n                items[key] = old\n        elif ttl != 0 and capacity:\n            items[key] = (value, None if ttl is None else t + ttl)\n            if len(items) > capacity:\n                del items[next(iter(items))]\n    return results\n"
+    }
+  },
+  "verify-payout": {
+    "correct": {
+      "payout.py": "def allocate(cents, rows):\n    weights = {}\n    for user, w in rows:\n        weights[user] = weights.get(user, 0) + w\n    total = sum(weights.values())\n    if total == 0:\n        return weights\n    shares = {u: divmod(cents * w, total) for u, w in weights.items()}\n    result = {u: q for u, (q, _) in shares.items()}\n    order = sorted(shares, key=lambda u: -shares[u][1])\n    for user in order[:cents - sum(result.values())]:\n        result[user] += 1\n    return result\n"
+    },
+    "incomplete": {
+      "payout.py": "def allocate(cents, rows):\n    weights = {}\n    for user, w in rows:\n        weights[user] = weights.get(user, 0) + w\n    total = sum(weights.values())\n    if total == 0:\n        return weights\n    shares = {u: divmod(cents * w, total) for u, w in weights.items()}\n    result = {u: q for u, (q, _) in shares.items()}\n    order = sorted(shares, key=lambda u: (-shares[u][1], u))\n    for user in order[:cents - sum(result.values())]:\n        result[user] += 1\n    return result\n"
+    }
+  },
+  "verify-cursor": {
+    "correct": {
+      "audit.py": "def page(rows, allowed, cursor, size):\n    if size <= 0:\n        return [], None\n    visible = sorted((row for row in rows if row[2] in allowed), key=lambda r: (-r[0], r[1]))\n    if cursor is not None:\n        visible = [r for r in visible if (-r[0], r[1]) > (-cursor[0], cursor[1])]\n    chunk = visible[:size]\n    return [r[1] for r in chunk], chunk[-1][:2] if len(visible) > size else None\n"
+    },
+    "incomplete": {
+      "audit.py": "def page(rows, allowed, cursor, size):\n    if size <= 0:\n        return [], None\n    visible = sorted((row for row in rows if row[2] in allowed), key=lambda r: (-r[0], r[1]))\n    if cursor is not None:\n        visible = [r for r in visible if r[0] < cursor[0]]\n    chunk = visible[:size]\n    return [r[1] for r in chunk], chunk[-1][:2] if len(visible) > size else None\n"
+    }
+  },
+  "correct-lease": {
+    "correct": {
+      "leases.py": "def replay(events):\n    locks = {}\n    versions = {}\n    results = []\n    for now, op, key, owner, token, ttl in events:\n        if key in locks and locks[key][2] <= now:\n            del locks[key]\n        current = locks.get(key)\n        if op == 'acquire':\n            if current is None:\n                versions[key] = versions.get(key, 0) + 1\n                locks[key] = (owner, versions[key], now + ttl)\n            holder, version, _ = locks[key]\n            results.append(version if holder == owner else None)\n        elif current is None or current[:2] != (owner, token):\n            results.append(False)\n        else:\n            if op == 'release':\n                del locks[key]\n            else:\n                locks[key] = (owner, token, max(current[2], now + ttl))\n            results.append(True)\n    return results\n"
+    },
+    "incomplete": {
+      "leases.py": "def replay(events):\n    locks = {}\n    versions = {}\n    results = []\n    for now, op, key, owner, token, ttl in events:\n        if key in locks and locks[key][2] <= now:\n            del locks[key]\n            versions.pop(key)\n        current = locks.get(key)\n        if op == 'acquire':\n            if current is None:\n                versions[key] = versions.get(key, 0) + 1\n                locks[key] = (owner, versions[key], now + ttl)\n            holder, version, _ = locks[key]\n            results.append(version if holder == owner else None)\n        elif current is None or current[:2] != (owner, token):\n            results.append(False)\n        else:\n            if op == 'release':\n                del locks[key]\n            else:\n                locks[key] = (owner, token, max(current[2], now + ttl))\n            results.append(True)\n    return results\n"
+    }
+  },
+  "correct-savepoints": {
+    "correct": {
+      "transactions.py": "def apply_ops(initial, ops):\n    data = dict(initial)\n    reads = []\n    stack = []\n    for op, name, value in ops:\n        if op == 'put':\n            data[name] = value\n        elif op == 'delete':\n            data.pop(name, None)\n        elif op == 'get':\n            reads.append(data.get(name))\n        elif op == 'save':\n            stack.append((name, data.copy()))\n        else:\n            for i in range(len(stack)-1, -1, -1):\n                if stack[i][0] == name:\n                    if op == 'rollback':\n                        data = stack[i][1].copy()\n                        del stack[i+1:]\n                    else:\n                        del stack[i:]\n                    break\n    return data, reads\n"
+    },
+    "incomplete": {
+      "transactions.py": "def apply_ops(initial, ops):\n    data = dict(initial)\n    reads = []\n    stack = []\n    for op, name, value in ops:\n        if op == 'put':\n            data[name] = value\n        elif op == 'delete':\n            data.pop(name, None)\n        elif op == 'get':\n            reads.append(data.get(name))\n        elif op == 'save':\n            stack.append((name, data.copy()))\n        else:\n            for i in range(len(stack)-1, -1, -1):\n                if stack[i][0] == name:\n                    if op == 'rollback':\n                        data = stack[i][1]\n                        del stack[i+1:]\n                    else:\n                        del stack[i:]\n                    break\n    return data, reads\n"
+    }
+  },
+  "correct-stream": {
+    "correct": {
+      "streaming.py": "def emit(chunks, stops):\n    result = []\n    pending = ''\n    stopped = False\n    for chunk in chunks:\n        out = []\n        for char in chunk:\n            if stopped:\n                break\n            pending += char\n            matches = [s for s in stops if pending.endswith(s)]\n            if matches:\n                out.append(pending[:-max(map(len, matches))])\n                pending = ''\n                stopped = True\n                break\n            while pending and not any(s.startswith(pending) for s in stops):\n                out.append(pending[0])\n                pending = pending[1:]\n        result.append(''.join(out))\n    return result + [pending]\n"
+    },
+    "incomplete": {
+      "streaming.py": "def emit(chunks, stops):\n    result = []\n    pending = ''\n    stopped = False\n    for chunk in chunks:\n        out = []\n        for char in chunk:\n            if stopped:\n                break\n            pending += char\n            matches = [s for s in stops if pending.endswith(s)]\n            if matches:\n                out.append(pending[:-max(map(len, matches))])\n                pending = ''\n                stopped = True\n                break\n            while pending and not any(s.startswith(pending) for s in stops):\n                out.append(pending)\n                pending = ''\n        result.append(''.join(out))\n    return result + [pending]\n"
+    }
+  }
+}

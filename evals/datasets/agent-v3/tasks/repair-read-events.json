@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "修复 read_events(chunks)。字符串块拼接成 SSE 文本，行结束可用 CR、LF、CRLF，可在块间断开。空行结束一条事件，仅有 data 行的事件才输出 (id, event, data) 元组。字段按第一个冒号分隔，无冒号值为空，值最多移除一个前导空格。多条 data 用换行连接，空 data 也有效。id 初始空且跨事件继承，空值清除，含 NUL 的 id 忽略。event 每条重置，缺省或空为 message。忽略注释及其他字段，未以空行结尾的事件丢弃。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "read_events.py": "def read_events(chunks):\n    return [('', 'message', line[5:].strip()) for line in ''.join(chunks).splitlines()\n            if line.startswith('data:')]\n",
+    "test_public.py": "from read_events import read_events\n\n\ndef test_public_1():\n    assert read_events(['data: a\\ndata: b\\n\\n']) == [('', 'message', 'a\\nb')]\n"
+  },
+  "editable": [
+    "read_events.py"
+  ],
+  "hidden": "from read_events import read_events\n\n\ndef test_acceptance_1():\n    parts = ['id: 9\\r', '\\nevent: tick\\r\\ndata:  x:y\\r\\n\\r', '\\n:keep\\rdata\\r\\rdata: tail\\n']\n    assert read_events(parts) == [('9','tick',' x:y'), ('9','message','')]\n\n\ndef test_acceptance_2():\n    assert read_events(['id: 1\\n\\nid: x\\0y\\ndata: p\\n\\nid:\\ndata:q\\n\\n']) == [('1','message','p'), ('','message','q')]\n    assert read_events(['data: tail\\n']) == []\n"
+}

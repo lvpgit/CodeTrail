@@ -1,0 +1,378 @@
+{
+  "version": "agent-v3",
+  "repeat": 1,
+  "max_turns": 20,
+  "timeout": 300,
+  "holdout": [
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "Q01",
+    "Q02",
+    "Q03",
+    "Q04",
+    "Q05",
+    "T01",
+    "T02",
+    "T03",
+    "T04",
+    "T05",
+    "S01",
+    "S02",
+    "S03",
+    "S04",
+    "S05",
+    "M01",
+    "M02",
+    "M03",
+    "M04",
+    "M05",
+    "A01",
+    "A02",
+    "A03",
+    "A04",
+    "A05"
+  ],
+  "tracks": {
+    "parsing": {
+      "variants": [
+        "full",
+        "enhanced"
+      ]
+    },
+    "analytics": {
+      "variants": [
+        "full",
+        "enhanced"
+      ]
+    },
+    "time": {
+      "variants": [
+        "full",
+        "enhanced"
+      ]
+    },
+    "state": {
+      "variants": [
+        "full",
+        "enhanced"
+      ]
+    },
+    "integration": {
+      "variants": [
+        "full",
+        "enhanced"
+      ]
+    },
+    "agent": {
+      "variants": [
+        "full",
+        "enhanced"
+      ]
+    }
+  },
+  "cases": [
+    {
+      "code": "D01",
+      "track": "parsing",
+      "role": "holdout",
+      "path": "tasks/repair-price-cents.json",
+      "focus": "报价文本转整数分",
+      "difficulty": "基础",
+      "initial_public": "fail",
+      "omission": "只对正半分远离零取整，负半分错误地舍向零"
+    },
+    {
+      "code": "D02",
+      "track": "parsing",
+      "role": "holdout",
+      "path": "tasks/repair-read-contacts.json",
+      "focus": "带引号与跨行的 CSV 联系人导入",
+      "difficulty": "中等",
+      "initial_public": "pass",
+      "omission": "更新联系人时把邮箱移到队尾"
+    },
+    {
+      "code": "D03",
+      "track": "parsing",
+      "role": "holdout",
+      "path": "tasks/repair-release-order.json",
+      "focus": "发布版本号的预发布优先级",
+      "difficulty": "中等",
+      "initial_public": "fail",
+      "omission": "预发布中的数字段按字符比较"
+    },
+    {
+      "code": "D04",
+      "track": "parsing",
+      "role": "holdout",
+      "path": "tasks/repair-project-fields.json",
+      "focus": "JSON 路径提取与空值区分",
+      "difficulty": "中等",
+      "initial_public": "pass",
+      "omission": "颠倒转义顺序导致 ~01 被解成斜杠"
+    },
+    {
+      "code": "D05",
+      "track": "parsing",
+      "role": "holdout",
+      "path": "tasks/repair-read-events.json",
+      "focus": "跨块解析服务器推送事件",
+      "difficulty": "进阶",
+      "initial_public": "fail",
+      "omission": "在事件边界错误清除仍需继承的 id"
+    },
+    {
+      "code": "Q01",
+      "track": "analytics",
+      "role": "holdout",
+      "path": "tasks/repair-latency-report.json",
+      "focus": "按服务计算最近秩延迟",
+      "difficulty": "基础",
+      "initial_public": "pass",
+      "omission": "整数排名时多取下一项"
+    },
+    {
+      "code": "Q02",
+      "track": "analytics",
+      "role": "holdout",
+      "path": "tasks/repair-quote-orders.json",
+      "focus": "根据下单时刻关联历史价格",
+      "difficulty": "中等",
+      "initial_public": "fail",
+      "omission": "将停售当作缺省记录，继续使用旧价格"
+    },
+    {
+      "code": "Q03",
+      "track": "analytics",
+      "role": "holdout",
+      "path": "tasks/repair-facet-counts.json",
+      "focus": "商品搜索的交叉筛选计数",
+      "difficulty": "进阶",
+      "initial_public": "fail",
+      "omission": "同一商品内重复标签重复计数"
+    },
+    {
+      "code": "Q04",
+      "track": "analytics",
+      "role": "holdout",
+      "path": "tasks/repair-cohort-activity.json",
+      "focus": "按首次活跃月份计算留存",
+      "difficulty": "中等",
+      "initial_public": "pass",
+      "omission": "跨年只使用月份数字差，丢失次年活跃记录"
+    },
+    {
+      "code": "Q05",
+      "track": "analytics",
+      "role": "holdout",
+      "path": "tasks/repair-rank-players.json",
+      "focus": "竞赛榜单同分与历史成绩",
+      "difficulty": "中等",
+      "initial_public": "fail",
+      "omission": "再次提交同分会重置达到时间"
+    },
+    {
+      "code": "T01",
+      "track": "time",
+      "role": "holdout",
+      "path": "tasks/repair-office-minutes.json",
+      "focus": "工单在工作时段内的耗时",
+      "difficulty": "中等",
+      "initial_public": "fail",
+      "omission": "节假日落在周内仍计时"
+    },
+    {
+      "code": "T02",
+      "track": "time",
+      "role": "holdout",
+      "path": "tasks/repair-renewals.json",
+      "focus": "月底续费与闰年",
+      "difficulty": "基础",
+      "initial_public": "pass",
+      "omission": "二月截短后错误沿用截短日期"
+    },
+    {
+      "code": "T03",
+      "track": "time",
+      "role": "holdout",
+      "path": "tasks/repair-utc-rollup.json",
+      "focus": "多时区事件归档",
+      "difficulty": "中等",
+      "initial_public": "fail",
+      "omission": "同一时刻后到的修订被丢弃"
+    },
+    {
+      "code": "T04",
+      "track": "time",
+      "role": "holdout",
+      "path": "tasks/repair-free-slots.json",
+      "focus": "多人日历按网格排会",
+      "difficulty": "进阶",
+      "initial_public": "fail",
+      "omission": "候选从窗口起点对齐而非当天零点"
+    },
+    {
+      "code": "T05",
+      "track": "time",
+      "role": "holdout",
+      "path": "tasks/repair-schedule-due.json",
+      "focus": "定时任务停机补偿与并列调度",
+      "difficulty": "进阶",
+      "initial_public": "pass",
+      "omission": "并列时按名称排序"
+    },
+    {
+      "code": "S01",
+      "track": "state",
+      "role": "holdout",
+      "path": "tasks/repair-stock-log.json",
+      "focus": "订单占库、取消与发货幂等",
+      "difficulty": "中等",
+      "initial_public": "fail",
+      "omission": "订单结束后允许重用同一订单号"
+    },
+    {
+      "code": "S02",
+      "track": "state",
+      "role": "holdout",
+      "path": "tasks/repair-commit-offsets.json",
+      "focus": "并行消费的连续提交位置",
+      "difficulty": "中等",
+      "initial_public": "pass",
+      "omission": "每次最多推进一位，不能一次性填补多条缺口"
+    },
+    {
+      "code": "S03",
+      "track": "state",
+      "role": "holdout",
+      "path": "tasks/repair-bucket-decisions.json",
+      "focus": "精确的按用户令牌桶限流",
+      "difficulty": "进阶",
+      "initial_public": "fail",
+      "omission": "每次请求向下取整补给量，拒绝后丢失不足一枚的余额"
+    },
+    {
+      "code": "S04",
+      "track": "state",
+      "role": "holdout",
+      "path": "tasks/repair-breaker-log.json",
+      "focus": "熔断后半开探测与恢复",
+      "difficulty": "进阶",
+      "initial_public": "fail",
+      "omission": "探测失败后错误地重新累计普通失败次数"
+    },
+    {
+      "code": "S05",
+      "track": "state",
+      "role": "holdout",
+      "path": "tasks/repair-edit-history.json",
+      "focus": "编辑器撤销、重做与分支",
+      "difficulty": "中等",
+      "initial_public": "pass",
+      "omission": "空操作也产生历史并清空重做"
+    },
+    {
+      "code": "M01",
+      "track": "integration",
+      "role": "holdout",
+      "path": "tasks/repair-batch-payloads.json",
+      "focus": "按真实 UTF-8 字节数切分批量上报",
+      "difficulty": "中等",
+      "initial_public": "fail",
+      "omission": "把字符数当作 UTF-8 字节数"
+    },
+    {
+      "code": "M02",
+      "track": "integration",
+      "role": "holdout",
+      "path": "tasks/repair-route-match.json",
+      "focus": "静态路由、参数路由与路径解码",
+      "difficulty": "进阶",
+      "initial_public": "pass",
+      "omission": "先解码再切分使编码斜杠改变路径层级"
+    },
+    {
+      "code": "M03",
+      "track": "integration",
+      "role": "holdout",
+      "path": "tasks/repair-effective-config.json",
+      "focus": "分层配置覆盖与删除",
+      "difficulty": "中等",
+      "initial_public": "fail",
+      "omission": "替换的列表与覆盖层共享引用"
+    },
+    {
+      "code": "M04",
+      "track": "integration",
+      "role": "holdout",
+      "path": "tasks/repair-invoice-total.json",
+      "focus": "按税率分组和整单舍入",
+      "difficulty": "中等",
+      "initial_public": "pass",
+      "omission": "每行先舍入再求和，破坏整组舍入"
+    },
+    {
+      "code": "M05",
+      "track": "integration",
+      "role": "holdout",
+      "path": "tasks/repair-expand-flags.json",
+      "focus": "跨模块开关依赖解析与循环检测",
+      "difficulty": "进阶",
+      "initial_public": "fail",
+      "omission": "错误地把循环依赖视为已满足"
+    },
+    {
+      "code": "A01",
+      "track": "agent",
+      "role": "holdout",
+      "path": "tasks/repair-tool-results.json",
+      "focus": "并发工具结果配对与迟到回复",
+      "difficulty": "中等",
+      "initial_public": "pass",
+      "omission": "迟到结果覆盖第一个终态"
+    },
+    {
+      "code": "A02",
+      "track": "agent",
+      "role": "holdout",
+      "path": "tasks/repair-pack-sources.json",
+      "focus": "检索片段预算、引用编号和来源上限",
+      "difficulty": "进阶",
+      "initial_public": "fail",
+      "omission": "首个超预算片段阻止后续更短片段"
+    },
+    {
+      "code": "A03",
+      "track": "agent",
+      "role": "holdout",
+      "path": "tasks/repair-coalesce-calls.json",
+      "focus": "只读工具请求合并与写操作屏障",
+      "difficulty": "进阶",
+      "initial_public": "fail",
+      "omission": "跨写操作复用过期的工具结果"
+    },
+    {
+      "code": "A04",
+      "track": "agent",
+      "role": "holdout",
+      "path": "tasks/repair-resolve-memory.json",
+      "focus": "会话偏好、过期与项目级屏蔽",
+      "difficulty": "中等",
+      "initial_public": "pass",
+      "omission": "到期时刻仍错误保留记录"
+    },
+    {
+      "code": "A05",
+      "track": "agent",
+      "role": "holdout",
+      "path": "tasks/repair-aggregate-usage.json",
+      "focus": "流式模型请求的累计用量去重",
+      "difficulty": "中等",
+      "initial_public": "fail",
+      "omission": "同序号的后到修正值未生效"
+    }
+  ]
+}

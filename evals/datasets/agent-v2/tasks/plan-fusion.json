@@ -1,0 +1,18 @@
+{
+  "kind": "python",
+  "prompt": "修复知识库两路召回的结果融合。返回结果中有重复来源，有时不满 k 个，权限过滤也会改变顺序。请按 ranking.md 和 policy.md 修复三个函数，保持签名，不改输入。用 pytest 确保所有测试通过。",
+  "files": {
+    "ranks.py": "def ranks(ids, allowed):\n    return {key: i for i, key in enumerate(ids, 1) if key in allowed}\n",
+    "fusion.py": "from ranks import ranks\n\n\ndef order(left, right, allowed):\n    return sorted(set(ranks(left, allowed)) | set(ranks(right, allowed)))\n",
+    "search.py": "from fusion import order\n\n\ndef search(left, right, sources, k):\n    return order(left, right, sources)[:k]\n",
+    "ranking.md": "每路输入都是字符串 ID 列表。ranks(ids, allowed) 返回 ID 到名次的字典。先去掉不在 allowed 中的 ID，再按首次出现去重，最后从 1 连续编号。\norder(left, right, allowed) 返回两路合并后的唯一 ID 列表。某 ID 的分数为它在两路中的名次倒数之和，缺席的一路贡献 0。分数由高到低，同分先比较该 ID 在任一路取得的最好名次（越小越好），再按 ID 字符串升序。用精确分数比较，不能四舍五入。\n",
+    "policy.md": "search 的 sources 是可访问的 ID 到来源字符串的字典，只有其中的 ID 才可参与排名。按照 order 的排名取最多 k 个 ID，任一来源最多占一个名额。同来源的其他 ID 被跳过后继续向后找。k 是整数，非正数返回空列表。\n",
+    "test_public.py": "from ranks import ranks\nfrom fusion import order\nfrom search import search\n\n\ndef test_permissions_and_fusion():\n    allowed = {'a', 'b', 'c'}\n    assert ranks(['x','c','c','b'], allowed) == {'c': 1, 'b': 2}\n    assert order(['x','b','a'], ['a','c'], allowed) == ['a','b','c']\n    assert search(['b','a'], ['a','c'], {'a':'X','b':'Y','c':'X'}, 2) == ['a','b']\n"
+  },
+  "editable": [
+    "ranks.py",
+    "fusion.py",
+    "search.py"
+  ],
+  "hidden": "from ranks import ranks\nfrom fusion import order\nfrom search import search\n\n\ndef test_fill_and_keep_first():\n    ids = ['hidden','d','a','b','c','d']\n    sources = {'a':'x','b':'x','c':'y','d':'x'}\n    assert search(ids, [], sources, 2) == ['d','c']\n    assert search(ids, [], sources, -1) == []\n    assert search([], ids, sources, 20) == ['d','c']\n    assert ids == ['hidden','d','a','b','c','d'] and len(sources) == 4\n    assert ranks([], set()) == {}\n\n\ndef test_equal_scores():\n    assert order(['z','a'], ['y','a'], set('zay')) == ['y','z','a']\n    assert order(['b','a'], ['a','b'], set('ba')) == ['a','b']\n    assert order([], ['p'], set()) == []\n"
+}

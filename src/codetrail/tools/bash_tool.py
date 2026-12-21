@@ -90,6 +90,11 @@ class BashTool(BaseTool):
                     is_error=True,
                 )
 
+        return await self.run_process(command, working_dir, timeout)
+
+    @staticmethod
+    async def run_process(command: str | list[str], working_dir: Path, timeout: int) -> ToolResult:
+        """运行已审核的命令，统一收集输出，并在超时或取消时清理进程树。"""
         # 屏蔽对启动操作的直接取消，以便启动完成后仍能取得进程句柄并清理。
         started = asyncio.create_task(_start_process(command, working_dir))
         output = None
@@ -136,13 +141,19 @@ class BashTool(BaseTool):
                 await _finish_cleanup(started, output)
 
 
-async def _start_process(command: str, working_dir: Path) -> asyncio.subprocess.Process:
-    """启动命令。Unix 使用独立会话，以便只终止本次命令的进程组。"""
+async def _start_process(command: str | list[str], working_dir: Path) -> asyncio.subprocess.Process:
+    """启动命令。工具提供的参数列表直接传给进程，避免把临时文件路径交给 shell 解析。"""
     kwargs = {
         "stdout": asyncio.subprocess.PIPE,
         "stderr": asyncio.subprocess.PIPE,
         "cwd": working_dir,
     }
+    if isinstance(command, list):
+        options = (
+            {"creationflags": subprocess.CREATE_NO_WINDOW}
+            if os.name == "nt" else {"start_new_session": True}
+        )
+        return await asyncio.create_subprocess_exec(*command, **kwargs, **options)
     if os.name == "nt":
         return await asyncio.create_subprocess_shell(
             command, creationflags=subprocess.CREATE_NO_WINDOW, **kwargs

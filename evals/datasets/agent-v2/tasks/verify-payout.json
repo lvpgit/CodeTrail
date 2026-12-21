@@ -1,0 +1,13 @@
+{
+  "kind": "python",
+  "prompt": "修改前先运行 pytest 复现分摊错误，然后修复 allocate(cents, rows)，保留签名，确保所有测试通过。金额是非负整数分，rows 是 (用户字符串, 非负整数权重) 列表。先按用户合并权重，保留零权重用户和首次出现顺序。总权重为零时所有用户得零。否则按比例分配整数分，先向下取整，再将余款按精确余数从大到小各补一分，余数相同按用户首次出现顺序。返回按首次出现顺序的字典，不修改输入。支持任意大整数。",
+  "files": {
+    "payout.py": "def allocate(cents, rows):\n    total = sum(w for _, w in rows)\n    return {user: int(cents * w / total) for user, w in rows}\n",
+    "test_public.py": "from payout import allocate\n\n\ndef test_remainder_and_duplicate():\n    assert allocate(8, [('a',1),('b',2)]) == {'a':3,'b':5}\n    assert allocate(4, [('b',1),('a',1),('b',2)]) == {'b':3,'a':1}\n"
+  },
+  "editable": [
+    "payout.py"
+  ],
+  "hidden": "from payout import allocate\n\n\ndef test_first_not_lexicographic():\n    rows = [('z',0),('a',1),('b',1),('z',1)]\n    saved = rows.copy()\n    assert list(allocate(2, rows).items()) == [('z',1),('a',1),('b',0)]\n    assert rows == saved\n\n\ndef test_total_and_large_integer():\n    n = 10**30\n    assert allocate(2*n+1, [('r',1),('s',1),('t',0)]) == {'r':n+1,'s':n,'t':0}\n    assert allocate(2, [('z',0)]) == {'z':0}\n    assert allocate(9, []) == {}\n    assert allocate(0, [('a',1)]) == {'a':0}\n",
+  "reproduce": true
+}

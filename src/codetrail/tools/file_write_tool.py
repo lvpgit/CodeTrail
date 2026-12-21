@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +40,7 @@ class FileWriteTool(BaseTool):
     async def run(
         self, input_data: dict[str, Any], working_dir: Path
     ) -> ToolResult:
-        """将 input_data 中的 content 写入 path，working_dir 用于解析相对路径。
+        """写入整个文件，返回行数，并区分内容变化和原样覆盖。
 
         返回包含写入行数的确认文本；文件操作失败时返回错误结果。
         """
@@ -48,10 +49,19 @@ class FileWriteTool(BaseTool):
 
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
+            # 与 write_text 默认的换行转换保持一致，避免 Windows 上反复写入同一文本被算作修复。
+            payload = content.replace("\n", os.linesep).encode("utf-8")
+            try:
+                changed = path.stat().st_size != len(payload) or path.read_bytes() != payload
+            except FileNotFoundError:
+                changed = True
+            except OSError:
+                # 只有写权限时仍允许覆盖文件，但无法证明内容变过。
+                changed = None
+            path.write_bytes(payload)
             line_count = content.count("\n") + (
                 1 if content and not content.endswith("\n") else 0
             )
-            return ToolResult(f"Wrote {line_count} lines to {path}")
+            return ToolResult(f"Wrote {line_count} lines to {path}", changed=changed)
         except OSError as exc:
             return ToolResult(f"Write failed: {exc}", is_error=True)

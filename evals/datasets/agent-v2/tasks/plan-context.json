@@ -1,0 +1,18 @@
+{
+  "kind": "python",
+  "prompt": "会话恢复后经常缺少工具结果，偶尔还会接上很早的问答。请按 protocol.md 和 limits.md 修复三个模块，保留各函数签名和返回类型，所有函数都不能修改输入。用 pytest 验收，确保所有测试通过。",
+  "files": {
+    "rounds.py": "def split_rounds(messages):\n    return [[msg] for msg in messages]\n",
+    "protocol.py": "def valid(group):\n    return bool(group) and group[-1]['role'] == 'assistant'\n",
+    "context.py": "from rounds import split_rounds\nfrom protocol import valid\n\n\ndef restore(messages, budget, reserve):\n    return [g[0] for g in split_rounds(messages) if valid(g)][:budget]\n",
+    "protocol.md": "消息是字典，每条都有 role 和正整数 cost。role 只有 user、assistant、tool。assistant 的 calls 为互异的调用 ID 列表，缺省为空。tool 的 id 是对应的调用 ID。\n\nsplit_rounds 返回消息列表的列表。每个 user 开辟一轮，直到下个 user 之前为止。忽略首个 user 之前的孤立消息，保留不完整的轮次供检查。\n\nvalid 判断传入的任意一轮是否合法。必须以且仅有一个 user 开头，然后由 assistant 回复。assistant 若发起调用，后面必须恰好跟齐这一批的所有 tool，每个 ID 一个结果，顺序任意。然后又由 assistant 回复，允许多批调用，批次间 ID 可以重用。以无调用的 assistant 结束，不能有多余消息。\n",
+    "limits.md": "restore 返回扁平消息列表。先丢弃不合法的整轮，包括中间损坏或末尾未完成的轮次。budget 和 reserve 是非负整数，扣除预留后按每条消息的 cost 计费。只保留合法轮次中能装下的最长连续后缀，按原顺序返回。不能拆散一轮，不能跳过太大的一轮去挑更早的内容。没有能装下的后缀时返回空列表。\n",
+    "test_public.py": "from rounds import split_rounds\nfrom protocol import valid\nfrom context import restore\n\n\ndef test_parallel_results_and_incomplete_tail():\n    u = {'role': 'user', 'cost': 1}\n    a = {'role': 'assistant', 'cost': 1}\n    calls = dict(a, calls=['x', 'y'])\n    x = {'role': 'tool', 'id': 'x', 'cost': 2}\n    y = dict(x, id='y')\n    good = [u, calls, y, x, a]\n    tail = [u, calls, x]\n    assert split_rounds([a] + good + tail) == [good, tail]\n    assert valid(good) and not valid(tail)\n    assert not valid([u, calls, x, x, a])\n    assert restore(good + tail, 9, 2) == good\n    assert restore(good, 8, 2) == []\n"
+  },
+  "editable": [
+    "rounds.py",
+    "protocol.py",
+    "context.py"
+  ],
+  "hidden": "from copy import deepcopy\nfrom rounds import split_rounds\nfrom protocol import valid\nfrom context import restore\n\n\nu = dict(role='user', cost=1)\na = dict(role='assistant', cost=1, calls=[])\nq = dict(a, calls=['x'])\nt = dict(role='tool', cost=1, id='x')\n\n\ndef test_batch_boundaries():\n    assert valid([u, q, t, q, t, a])\n    for bad in ([], [u], [a], [u, a, a], [u, q, t], [u, q, a, t, a],\n                [u, t, a], [u, q, dict(t, id='z'), a], [u, a, u, a]):\n        assert not valid(bad)\n    assert split_rounds([t, u, u, a]) == [[u], [u, a]]\n    assert split_rounds([t, a]) == []\n\n\ndef test_contiguous_after_filtering():\n    first = [u, a]\n    big = [dict(u, cost=7), a]\n    last = [dict(u, cost=2), a]\n    rows = first + big + [u, t, a] + last + [u]\n    before = deepcopy(rows)\n    assert restore(rows, 5, 0) == last\n    assert restore(rows, 12, 1) == big + last\n    assert restore(rows, 13, 0) == first + big + last\n    assert restore(rows, 2, 5) == []\n    assert restore([], 9, 0) == []\n    assert rows == before\n"
+}

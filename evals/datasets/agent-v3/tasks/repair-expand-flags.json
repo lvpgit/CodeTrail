@@ -1,0 +1,16 @@
+{
+  "kind": "python",
+  "prompt": "修改前先用 pytest 复现故障。根据 features.md 中的规则修复 expand_flags 模块及其依赖。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "expand_flags.py": "from flag_rules import enabled\n\n\ndef expand_flags(names, flags, requires):\n    return [k for k in names if enabled(k, flags, requires)]\n",
+    "flag_rules.py": "def enabled(name, flags, requires):\n    return flags.get(name, False)\n",
+    "test_public.py": "from expand_flags import expand_flags\n\n\ndef test_public_1():\n    assert expand_flags(['a','b'],{'a':True,'b':False},{'a':['b']}) == []\n",
+    "features.md": "实现 flag_rules.enabled(name, flags, requires) 和 expand_flags(names, flags, requires)。flags 映射名称到布尔值，缺省关闭。requires 映射名称到其全部前置开关列表，缺省无依赖。开关本身及所有传递依赖都开启才可用，遇到依赖环时环上及依赖该环的开关均不可用，其他开关不受影响。expand_flags 按请求首次出现顺序返回去重可用名称，不能自动添加依赖。图最多 100 个节点。\n"
+  },
+  "editable": [
+    "expand_flags.py",
+    "flag_rules.py"
+  ],
+  "hidden": "from expand_flags import expand_flags\n\n\ndef test_acceptance_1():\n    from flag_rules import enabled\n    flags = dict.fromkeys('abcde', True)\n    req = {'a':['b'], 'b':['a'], 'c':['a'], 'd':['e']}\n    assert not enabled('c', flags, req)\n    assert expand_flags(['c','e','a','e','d'],flags,req) == ['e','d']\n\n\ndef test_acceptance_2():\n    flags = dict.fromkeys('wxyz', True)\n    deps = {'w':['x','y'],'x':['z'],'y':['z']}\n    assert expand_flags(['w','none'], flags, deps) == ['w']\n    assert expand_flags(['w'], flags, {'w':['x'],'x':['unknown']}) == []\n",
+  "reproduce": true
+}

@@ -1,0 +1,13 @@
+{
+  "kind": "python",
+  "prompt": "修改前先用 pytest 复现故障。修复 quote_orders(prices, orders)。乱序的 prices 是 (商品, 生效时刻, 分价或 None) 列表，同商品同时刻以最后一条为准。每个订单 (商品, 时刻, 数量) 取不晚于下单时刻的最近价格，返回金额列表，顺序同订单。最新价格为 None 表示停售，不能回退，和找不到价格一样返回 None。零价有效。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "quote_orders.py": "def quote_orders(prices, orders):\n    price = {k: v for k, t, v in prices}\n    return [price[k] * qty for k, t, qty in orders]\n",
+    "test_public.py": "from quote_orders import quote_orders\n\n\ndef test_public_1():\n    assert quote_orders([('a',1,5),('a',3,9)], [('a',2,2),('a',3,1)]) == [10,9]\n"
+  },
+  "editable": [
+    "quote_orders.py"
+  ],
+  "hidden": "from quote_orders import quote_orders\n\n\ndef test_acceptance_1():\n    prices = [('x',9,0),('x',1,2),('y',1,4),('x',3,None),('x',1,5)]\n    assert quote_orders(prices, [('x',5,1),('y',8,2),('x',1,2),('x',9,4)]) == [None,8,10,0]\n\n\ndef test_acceptance_2():\n    assert quote_orders([('p',2,2)], [('p',1,3),('z',4,0)]) == [None,None]\n",
+  "reproduce": true
+}

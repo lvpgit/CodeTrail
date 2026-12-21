@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "扩展 resolve_memory(records, project, now)。记录 (作用域, 键, 值, 写入时间, 过期时间或 None) 按任意顺序提供，时间为整数。只考虑已写入的当前项目和全局 \"*\" 记录。每个作用域的同键先选时间最新者，同刻取最后出现的。最新记录在过期时刻起失效，不复活该作用域的旧值。有效项目记录优先于全局，项目记录过期可回退全局。有效值 None 表示屏蔽该键，其他假值有效。返回可见键值字典。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "resolve_memory.py": "def resolve_memory(records, project, now):\n    return {k:v for scope,k,v,t,end in records if scope in ('*',project)}\n",
+    "test_public.py": "from resolve_memory import resolve_memory\n\n\ndef test_public_1():\n    assert resolve_memory([('*','lang','zh',1,None)],'p',1) == {'lang':'zh'}\n"
+  },
+  "editable": [
+    "resolve_memory.py"
+  ],
+  "hidden": "from resolve_memory import resolve_memory\n\n\ndef test_acceptance_1():\n    rows = [('p','k',3,2,None), ('p','k',4,4,7), ('*','k',0,6,None), ('q','k',5,6,None), ('p','k',8,8,None)]\n    assert resolve_memory(rows,'p',7) == {'k':0}\n    assert resolve_memory(rows,'p',6) == {'k':4}\n\n\ndef test_acceptance_2():\n    rows = [('*','a',1,2,None), ('p','a',None,1,None), ('p','b',3,3,None), ('p','b',False,3,None)]\n    assert resolve_memory(rows,'p',4) == {'b':False}\n"
+}

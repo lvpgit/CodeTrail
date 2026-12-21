@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "修复 pack_sources(hits, budget, per_doc)。已按相关性排序的 hits 为 (文档名, 片段号, 文本) 列表。文本首尾去空白，跳过空片段。相同 (文档名, 片段号) 仅第一次非空文本有资格，即使它超预算也不再用后续副本。每个文档最多选 per_doc 条。依次尝试整条加入，放不下就跳过并继续。返回 (拼接文本, 选中的键列表)，每条格式为 \"[1] 文本\"，编号从 1 连续递增，条间一个换行，预算按 Python 字符数含编号和换行计算，预算和上限非负。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "pack_sources.py": "def pack_sources(hits, budget, per_doc):\n    return ''.join(t for d, i, t in hits)[:budget], [(d, i) for d, i, t in hits]\n",
+    "test_public.py": "from pack_sources import pack_sources\n\n\ndef test_public_1():\n    assert pack_sources([('a',1,' x ')],5,1) == ('[1] x',[('a',1)])\n"
+  },
+  "editable": [
+    "pack_sources.py"
+  ],
+  "hidden": "from pack_sources import pack_sources\n\n\ndef test_acceptance_1():\n    rows = [('a',1,' '*2), ('a',1,'x'), ('a',2,'a'), ('b',1,'long'), ('b',1,'y'), ('c',1,'好')]\n    assert pack_sources(rows,11,1) == ('[1] x\\n[2] 好',[('a',1),('c',1)])\n\n\ndef test_acceptance_2():\n    rows = [('d',i,'x') for i in range(10)]\n    assert len(pack_sources(rows,59,10)[1]) == 9\n    assert len(pack_sources(rows,60,10)[1]) == 10\n    assert pack_sources(rows,50,0) == ('',[])\n"
+}

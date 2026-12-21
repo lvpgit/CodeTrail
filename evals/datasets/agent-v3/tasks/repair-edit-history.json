@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "完善 edit_history(initial, commands)。commands 为 (操作, 值) 列表。append 追加字符串，cut 从尾部删除非负整数个字符，最多删空。每次文本实际改变才记录历史并清空重做栈。undo 和 redo 忽略值，无可用操作时保持原文。返回每条命令执行后的字符串列表。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "edit_history.py": "def edit_history(initial, commands):\n    out = []\n    for op, value in commands:\n        if op == 'append':\n            initial += value\n        out.append(initial)\n    return out\n",
+    "test_public.py": "from edit_history import edit_history\n\n\ndef test_public_1():\n    assert edit_history('x',[('append','y')]) == ['xy']\n"
+  },
+  "editable": [
+    "edit_history.py"
+  ],
+  "hidden": "from edit_history import edit_history\n\n\ndef test_acceptance_1():\n    ops = [('append','a'),('undo',None),('cut',0),('redo',None),('append',''),('undo',0)]\n    assert edit_history('文',ops) == ['文a','文','文','文a','文a','文']\n\n\ndef test_acceptance_2():\n    ops = [('cut',10),('undo',0),('append','Z'),('redo',0),('undo',0),('undo',0)]\n    assert edit_history('x',ops) == ['', 'x', 'xZ','xZ','x','x']\n"
+}

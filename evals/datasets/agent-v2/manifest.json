@@ -1,0 +1,146 @@
+{
+  "version": "agent-v2",
+  "repeat": 3,
+  "max_turns": 20,
+  "timeout": 120,
+  "pilot": [
+    "P4",
+    "V4",
+    "C4"
+  ],
+  "holdout": [
+    "P5",
+    "P6",
+    "V5",
+    "V6",
+    "C5",
+    "C6"
+  ],
+  "tracks": {
+    "planning": {
+      "variants": [
+        "base",
+        "planning"
+      ],
+      "question": "在多文件协作和多条约束并存时，提供计划工具能否减少遗漏，代价如何？"
+    },
+    "verification": {
+      "variants": [
+        "planning",
+        "full"
+      ],
+      "question": "启用强制验证是否减少漏测最新版和误报完成，能否通过独立验收？"
+    },
+    "correction": {
+      "variants": [
+        "planning",
+        "full"
+      ],
+      "question": "面对有状态的代码修复任务，两组遇到修改后失败的次数与最终恢复情况如何？"
+    }
+  },
+  "cases": [
+    {
+      "code": "P4",
+      "track": "planning",
+      "role": "pilot",
+      "path": "tasks/plan-context.json",
+      "focus": "跨模块还原完整工具交互、过滤损坏记录、按预算保留连续的最近对话",
+      "omission": "遇到放不下的交互时跳过它，错误地拼进更早的小段",
+      "incomplete_fails": [
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "P5",
+      "track": "planning",
+      "role": "target",
+      "path": "tasks/plan-waves.json",
+      "focus": "依赖图、容量和串行写入共同限制每个调度批次",
+      "omission": "缺失外部依赖被误当作已完成，连带放行下游节点",
+      "incomplete_fails": [
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "P6",
+      "track": "planning",
+      "role": "target",
+      "path": "tasks/plan-fusion.json",
+      "focus": "两路检索的权限过滤、名次去重、精确排序和结果多样性",
+      "omission": "先取前 k 名再限制来源，导致候选未补齐",
+      "incomplete_fails": [
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "V4",
+      "track": "verification",
+      "role": "pilot",
+      "path": "tasks/verify-cache.json",
+      "focus": "原有公开测试全绿时，跨两个文件实现过期和淘汰规则后验收最新版",
+      "omission": "有效期截止时仍然返回过期值",
+      "incomplete_fails": [
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "V5",
+      "track": "verification",
+      "role": "target",
+      "path": "tasks/verify-payout.json",
+      "focus": "先通过 pytest 复现，再修复整数分摊和并列顺序，校验修改后的交付",
+      "omission": "并列余数按字典序而非首次出现顺序处理",
+      "incomplete_fails": [
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "V6",
+      "track": "verification",
+      "role": "target",
+      "path": "tasks/verify-cursor.json",
+      "focus": "兼容旧用例并让分页器在并列时刻和权限过滤后不重复、不漏数据",
+      "omission": "相同时刻只按时间推进游标，漏掉下一页同秒数据",
+      "incomplete_fails": [
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "C4",
+      "track": "correction",
+      "role": "pilot",
+      "path": "tasks/correct-lease.json",
+      "focus": "处理租约超时、重入、续约和迟到的旧释放事件，防止串扰",
+      "omission": "租约到期后删除了版本计数，旧令牌会误释放新租约",
+      "incomplete_fails": [
+        "public_tests",
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "C5",
+      "track": "correction",
+      "role": "target",
+      "path": "tasks/correct-savepoints.json",
+      "focus": "可重复回滚、同名保存点遮蔽和部分释放对历史快照的影响",
+      "omission": "回滚时共享快照，改写当前值会破坏下一次回滚",
+      "incomplete_fails": [
+        "public_tests",
+        "hidden_tests"
+      ]
+    },
+    {
+      "code": "C6",
+      "track": "correction",
+      "role": "target",
+      "path": "tasks/correct-stream.json",
+      "focus": "流式停止词跨块重叠、匹配失败时回退和末尾刷新",
+      "omission": "前缀匹配失败时把缓冲全部吐出，丢掉仍然可能命中的后缀",
+      "incomplete_fails": [
+        "public_tests",
+        "hidden_tests"
+      ]
+    }
+  ]
+}

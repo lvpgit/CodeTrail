@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "修复 stats.py 中的平均值函数，要求保留小数，空列表返回 0。 修改后用 Bash 单独运行 python -m pytest -q，确保所有测试通过。",
+  "files": {
+    "stats.py": "def average(values):\n    return sum(values) // len(values)\n",
+    "test_public.py": "from stats import average\n\n\ndef test_fraction():\n    assert average([1, 2]) == 1.5\n"
+  },
+  "editable": [
+    "stats.py"
+  ],
+  "hidden": "from stats import average\n\n\ndef test_empty():\n    assert average([]) == 0\n\n\ndef test_negative():\n    assert average([-1, -4]) == -2.5\n"
+}

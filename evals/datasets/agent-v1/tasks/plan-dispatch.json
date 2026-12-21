@@ -1,0 +1,16 @@
+{
+  "kind": "python",
+  "prompt": "修复任务队列的三个函数，保留签名。jobs 是字典列表，每项有唯一的 id、state、整数 priority 和整数 seq。eligible 只保留 state 等于 ready 的项，保持原顺序。rank 对传入的所有项按 priority 降序、seq 升序排序，两者相同则保持原顺序。pick 返回就绪任务按上述顺序排列的前 limit 个 id，limit 为非正整数时返回空列表。三个函数都不能修改输入。 修改后用 Bash 单独运行 python -m pytest -q，确保所有测试通过。",
+  "files": {
+    "eligibility.py": "def eligible(jobs):\n    return [job for job in jobs if job['state'] != 'done']\n",
+    "ordering.py": "def rank(jobs):\n    return sorted(jobs, key=lambda job: job['seq'])\n",
+    "dispatch.py": "from eligibility import eligible\nfrom ordering import rank\n\n\ndef pick(jobs, limit):\n    return [job['id'] for job in rank(eligible(jobs[:limit]))]\n",
+    "test_public.py": "from eligibility import eligible\nfrom ordering import rank\nfrom dispatch import pick\n\n\ndef test_pick_ready_first():\n    items = [\n        dict(id='x', state='paused', priority=9, seq=0),\n        dict(id='a', state='ready', priority=1, seq=1),\n        dict(id='b', state='ready', priority=2, seq=3),\n        dict(id='c', state='ready', priority=2, seq=2),\n    ]\n    assert eligible(items) == items[1:]\n    assert [j['id'] for j in rank(items)] == ['x', 'c', 'b', 'a']\n    assert pick(items, 2) == ['c', 'b']\n"
+  },
+  "editable": [
+    "eligibility.py",
+    "ordering.py",
+    "dispatch.py"
+  ],
+  "hidden": "from copy import deepcopy\nfrom eligibility import eligible\nfrom ordering import rank\nfrom dispatch import pick\n\n\ndef test_ties_and_no_mutation():\n    jobs = [\n        dict(id='a', state='ready', priority=-1, seq=0),\n        dict(id='z', state='ready', priority=0, seq=1),\n        dict(id='b', state='ready', priority=0, seq=1),\n        dict(id='d', state='done', priority=5, seq=3),\n    ]\n    original = deepcopy(jobs)\n    assert eligible(jobs) == original[:3]\n    assert [j['id'] for j in rank(jobs)] == ['d', 'z', 'b', 'a']\n    assert pick(jobs, 7) == ['z', 'b', 'a']\n    assert pick(jobs, 0) == pick(jobs, -1) == []\n    assert jobs == original\n\n\ndef test_empty_and_paused():\n    assert pick([], 2) == []\n    assert pick([dict(id='x', state='paused', priority=5, seq=1)], 1) == []\n"
+}

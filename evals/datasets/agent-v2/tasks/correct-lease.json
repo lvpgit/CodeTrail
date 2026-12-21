@@ -1,0 +1,13 @@
+{
+  "kind": "python",
+  "prompt": "修复锁服务的 replay(events)。按 leases.md 重放租约日志，保持签名和输入不变。用 pytest 确保所有测试通过。",
+  "files": {
+    "leases.py": "def replay(events):\n    locks = {}\n    results = []\n    for now, op, key, owner, token, ttl in events:\n        if op == 'acquire':\n            if key in locks:\n                results.append(None)\n                continue\n            locks[key] = (owner, 1, now + ttl)\n            results.append(1)\n        elif op == 'release':\n            locks.pop(key, None)\n            results.append(True)\n        else:\n            locks[key] = (owner, token, now + ttl)\n            results.append(True)\n    return results\n",
+    "leases.md": "每次 replay 从空状态开始，返回每个操作的结果列表。事件 (now, op, key, owner, token, ttl) 按整数时间非降序输入，同秒按输入顺序。每个字符串 key 完全独立。有效期是半开区间，到期当秒先失效。ttl 为正整数，release 忽略 ttl。\n- acquire 忽略传入的 token。当前空闲时，给这个 key 签发比上次大 1 的整数令牌（从 1 开始，释放或过期都不能重置），有效到 now + ttl，返回令牌。已持有时同一 owner 的重复请求只返回原令牌，不能续期。其他人返回 None。\n- renew 和 release 仅当租约有效且 owner、token 均匹配时返回 True，否则返回 False，失败不改变状态。renew 把到期时刻改为 max(原到期时刻, now + ttl)。release 立即释放。旧请求可能延迟到达，即使同一人再次持有也要校验版本。owner 是字符串。\n",
+    "test_public.py": "from leases import replay\n\n\ndef test_expiry_then_delayed_release():\n    actions = [(0,'acquire','x','li',0,2), (1,'acquire','x','li',0,9),\n               (2,'acquire','x','li',0,3), (2,'release','x','li',1,0),\n               (2,'acquire','x','ma',0,4)]\n    assert replay(actions) == [1,1,2,False,None]\n\n\ndef test_renew_cannot_shorten():\n    actions = [(0,'acquire','x','a',0,4), (1,'renew','x','a',1,1),\n               (3,'renew','x','b',1,8), (3,'acquire','x','b',0,1),\n               (4,'renew','x','a',1,2)]\n    assert replay(actions) == [1,True,False,None,False]\n"
+  },
+  "editable": [
+    "leases.py"
+  ],
+  "hidden": "from leases import replay\n\n\ndef test_reuse_and_key_isolation():\n    events = [(0,'release','a','v',1,0), (0,'acquire','a','v',0,5),\n              (1,'acquire','b','v',0,1), (1,'release','a','v',1,0),\n              (1,'acquire','a','y',0,2), (1,'renew','a','y',1,7),\n              (2,'acquire','b','v',0,5), (2,'renew','a','y',2,4),\n              (3,'release','a','v',2,0), (5,'acquire','a','z',0,4),\n              (6,'acquire','a','z',0,2), (6,'release','b','v',1,0)]\n    before = list(events)\n    got = replay(events)\n    expected = [False,1,1,True,2,False,2,True,False,None,3,False]\n    assert got == expected\n    assert list(map(type, got)) == list(map(type, expected))\n    assert events == before and replay([]) == []\n\n\ndef test_no_state_leaks():\n    assert replay([(1,'acquire','a','v',0,1)]) == [1]\n"
+}

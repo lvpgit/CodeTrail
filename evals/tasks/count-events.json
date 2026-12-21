@@ -1,0 +1,15 @@
+{
+  "kind": "file",
+  "prompt": "统计 events.txt 各级别的条数，忽略空行。写入 counts.json，键为级别，值为整数。",
+  "files": {
+    "events.txt": "INFO ready\nERROR timeout\n\nWARN slow\nINFO done\nWARN quota\nINFO idle\n"
+  },
+  "editable": [
+    "counts.json"
+  ],
+  "expected": {
+    "INFO": 3,
+    "ERROR": 1,
+    "WARN": 2
+  }
+}

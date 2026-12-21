@@ -1,0 +1,20 @@
+{
+  "kind": "file",
+  "prompt": "把 settings.json 中的 server.port 改为整数 8080，其他字段及类型保持不变。",
+  "files": {
+    "settings.json": "{\"server\":{\"port\":3000,\"host\":\"localhost\"},\"debug\":false,\"tags\":[\"dev\"]}\n"
+  },
+  "editable": [
+    "settings.json"
+  ],
+  "expected": {
+    "server": {
+      "port": 8080,
+      "host": "localhost"
+    },
+    "debug": false,
+    "tags": [
+      "dev"
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "修复 aggregate_usage(events)。事件是 (请求 ID, 序号, 字段字典)，字段 input、output 为从请求开始累计的非负整数，可能部分缺失，忽略其他字段。乱序或重复时每个请求的每个字段单独取包含该字段的最大序号值，相同序号以后到者为准，允许修正变小和归零。缺失算零。返回所有请求合计的 (输入, 输出)。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "aggregate_usage.py": "def aggregate_usage(events):\n    return (sum(x.get('input',0) for key,n,x in events),\n            sum(x.get('output',0) for key,n,x in events))\n",
+    "test_public.py": "from aggregate_usage import aggregate_usage\n\n\ndef test_public_1():\n    assert aggregate_usage([('x',1,{'output':2}),('x',2,{'output':3})]) == (0,3)\n"
+  },
+  "editable": [
+    "aggregate_usage.py"
+  ],
+  "hidden": "from aggregate_usage import aggregate_usage\n\n\ndef test_acceptance_1():\n    rows = [('a',4,{'output':8}),('a',3,{'input':7,'output':9}),('a',4,{'output':0}),('b',4,{'input':1,'output':3})]\n    assert aggregate_usage(rows) == (8,3)\n\n\ndef test_acceptance_2():\n    assert aggregate_usage([]) == (0,0)\n    assert aggregate_usage([('a',1,{'input':5}),('a',2,{'input':1}),('a',3,{'cost':8})]) == (1,0)\n"
+}

@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "修复 merge_ranges，保留签名。输入是无序的整数二元组列表，每个 (start, end) 表示 start < end 的左闭右开区间。按起点排序，合并有实际重叠的区间，包括嵌套和连锁重叠。只在端点相接的区间要分开。返回新的二元组列表，不能修改输入。 修改后用 Bash 单独运行 python -m pytest -q，确保所有测试通过。",
+  "files": {
+    "ranges.py": "def merge_ranges(items):\n    merged = []\n    for start, end in sorted(items):\n        if merged and start <= merged[-1][1]:\n            merged[-1] = (merged[-1][0], end)\n        else:\n            merged.append((start, end))\n    return merged\n",
+    "test_public.py": "from ranges import merge_ranges\n\n\ndef test_touching_is_not_overlap():\n    assert merge_ranges([(2, 4), (0, 2)]) == [(0, 2), (2, 4)]\n\n\ndef test_nested_interval_does_not_shrink_the_outer_one():\n    assert merge_ranges([(1, 9), (2, 3), (7, 12)]) == [(1, 12)]\n"
+  },
+  "editable": [
+    "ranges.py"
+  ],
+  "hidden": "from ranges import merge_ranges\n\n\ndef test_mixed_ranges_and_input_preservation():\n    values = [(5, 7), (1, 3), (2, 8), (-4, 1), (8, 9), (1, 3)]\n    snapshot = list(values)\n    assert merge_ranges(values) == [(-4, 1), (1, 8), (8, 9)]\n    assert values == snapshot\n    assert merge_ranges([]) == []\n\n\ndef test_transitive_overlap():\n    assert merge_ranges([(7, 9), (0, 4), (2, 8)]) == [(0, 9)]\n"
+}

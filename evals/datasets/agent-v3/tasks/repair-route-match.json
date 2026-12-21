@@ -1,0 +1,15 @@
+{
+  "kind": "python",
+  "prompt": "根据 routing.md 中的规则修复 route_match 模块及其依赖。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "route_match.py": "from segments import decode_path\n\n\ndef route_match(routes, path):\n    for template, handler in routes:\n        if decode_path(path) == decode_path(template):\n            return handler, {}\n",
+    "segments.py": "def decode_path(path):\n    return path.strip('/').split('/')\n",
+    "test_public.py": "from route_match import route_match\n\n\ndef test_public_1():\n    assert route_match([('/health','ok')],'/health') == ('ok',{})\n",
+    "routing.md": "实现 segments.decode_path(path) 与 route_match(routes, path)。path 以 / 开头，先去掉未编码的查询串，再按 / 分段，忽略空段，最后逐段按 UTF-8 URL 百分号解码一次，+ 是字面量。decode_path 返回分段列表。routes 为有序 (模板, 处理器名) 列表，模板以 / 开头，无查询串和编码，忽略空段，占位符为独立的 :名称，名称不重复。必须段数一致，静态段区分大小写。选静态段最多的匹配模板，同分选先注册的。返回 (处理器名, 参数字典)，无匹配返回 None。\n"
+  },
+  "editable": [
+    "route_match.py",
+    "segments.py"
+  ],
+  "hidden": "from route_match import route_match\n\n\ndef test_acceptance_1():\n    from segments import decode_path\n    assert decode_path('/docs//a%2Fb/%252F/+?v=1') == ['docs','a/b','%2F','+']\n    routes = [('/docs/:name','item'),('/docs/new','form')]\n    assert route_match(routes,'/docs/new?x') == ('form',{})\n    assert route_match(routes,'/docs/a%2Fb') == ('item',{'name':'a/b'})\n\n\ndef test_acceptance_2():\n    assert route_match([('/:p/b','x'),('/a/:q','y')],'/a/b') == ('x',{'p':'a'})\n    assert route_match([], '/') is None\n    assert route_match([('/','root')],'/') == ('root',{})\n"
+}

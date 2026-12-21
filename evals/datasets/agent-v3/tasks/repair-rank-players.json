@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "修复 rank_players(scores, limit)。按输入先后处理 (玩家名, 分数或 None)，整数分数可为负。每人保留最高分及首次达到它的顺序，None 清除此人全部历史，之后可重新参赛。按分数降序，同分按达到顺序。返回 (名次, 玩家, 分数) 列表，名次是严格更高分人数加 1。只保留名次不超过 limit 的人，不拆同分组。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "rank_players.py": "def rank_players(scores, limit):\n    rows = sorted(scores, key=lambda row: -row[1])\n    return [(i + 1, k, v) for i, (k, v) in enumerate(rows[:limit])]\n",
+    "test_public.py": "from rank_players import rank_players\n\n\ndef test_public_1():\n    assert rank_players([('a',4),('b',4),('c',2)],1) == [(1,'a',4),(1,'b',4)]\n"
+  },
+  "editable": [
+    "rank_players.py"
+  ],
+  "hidden": "from rank_players import rank_players\n\n\ndef test_acceptance_1():\n    events = [('b',2),('a',5),('b',5),('a',5),('c',9),('c',None),('c',-1)]\n    assert rank_players(events,3) == [(1,'a',5),(1,'b',5),(3,'c',-1)]\n\n\ndef test_acceptance_2():\n    assert rank_players([('x',2),('x',0),('z',None)],0) == []\n    assert rank_players([('a',2),('b',2),('c',1)],2) == [(1,'a',2),(1,'b',2)]\n"
+}

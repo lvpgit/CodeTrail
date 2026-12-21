@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "修复 visible，保留函数签名。输入是若干无序的 (key, revision, value) 记录，key 是字符串，revision 是非负整数。每个 key 取最大版本，相同版本以输入中最后一条为准。最终值为 None 表示该键已删除，不能让更老的记录将它恢复。0、False、空字符串都是有效值。返回当前可见的键值字典，不修改输入。 修改后用 Bash 单独运行 python -m pytest -q，确保所有测试通过。",
+  "files": {
+    "snapshot.py": "def visible(records):\n    result = {}\n    for key, revision, value in records:\n        if value:\n            result[key] = value\n    return result\n",
+    "test_public.py": "from snapshot import visible\n\n\ndef test_older_value_cannot_undo_deletion():\n    assert visible([('p', 3, None), ('p', 1, 'old')]) == {}\n\n\ndef test_later_record_wins_ties():\n    rows = [('a', 2, 7), ('a', 2, 0), ('b', 9, 'v'), ('b', 8, 'u')]\n    assert visible(rows) == {'a': 0, 'b': 'v'}\n"
+  },
+  "editable": [
+    "snapshot.py"
+  ],
+  "hidden": "from snapshot import visible\n\n\ndef test_mixed_revisions():\n    rows = [('p', 1, 'unused'), ('p', 5, None), ('p', 2, 'stale'),\n            ('q', 0, None), ('q', 0, ''), ('r', 7, False), ('s', 3, 9), ('s', 3, None)]\n    snapshot = rows[:]\n    result = visible(rows)\n    assert result == {'q': '', 'r': False} and result['r'] is False\n    assert rows == snapshot\n\n\ndef test_newer_revision_can_restore():\n    assert visible([('k', 4, None), ('k', 5, 12)]) == {'k': 12}\n    assert visible([]) == {}\n"
+}

@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "扩展 tool_results(ids, replies)。ids 是本批唯一调用 ID 的有序列表。replies 是乱序 (ID, 状态, 内容) 列表。只认 ok 和 error 两种终态，每个 ID 第一个终态生效。其他状态、未知 ID 和迟到的重复结果忽略。按 ids 顺序返回 (ID, 状态, 内容) 列表，缺失结果用 (ID, \"missing\", None)，空字符串和 None 也可以是合法内容。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "tool_results.py": "def tool_results(ids, replies):\n    return list(replies)\n",
+    "test_public.py": "from tool_results import tool_results\n\n\ndef test_public_1():\n    assert tool_results(['a'], [('a','ok','yes')]) == [('a','ok','yes')]\n"
+  },
+  "editable": [
+    "tool_results.py"
+  ],
+  "hidden": "from tool_results import tool_results\n\n\ndef test_acceptance_1():\n    rows = [('z','ok',1),('b','stream',4),('a','error','err'),('a','ok','late'),('b','ok','')]\n    assert tool_results(['b','c','a'],rows) == [('b','ok',''),('c','missing',None),('a','error','err')]\n\n\ndef test_acceptance_2():\n    assert tool_results(['x','y'], [('x','ok',None),('y','running',1)]) == [('x','ok',None), ('y','missing',None)]\n"
+}

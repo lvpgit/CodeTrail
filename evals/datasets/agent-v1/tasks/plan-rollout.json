@@ -1,0 +1,28 @@
+{
+  "kind": "file",
+  "prompt": "根据 base.json、prod.json、hotfix.json 依次合并生产配置，结果写入 resolved.json。后者覆盖前者，字典按键递归合并，数组整体替换，null 表示删除同名键，保留 false、0 和空数组。合并后按 policy.json 的 maxWorkers 限制 service.workers 的上限，删除 policy 指定的根字段 omitRoot 列表中的各项。结果只包含处理后的业务配置。",
+  "files": {
+    "base.json": "{\"service\":{\"host\":\"localhost\",\"workers\":2,\"cache\":{\"enabled\":true,\"ttl\":60}},\"routes\":[\"api\",\"admin\"],\"debug\":true,\"owner\":\"team-a\",\"internal\":\"staging\"}\n",
+    "prod.json": "{\"service\":{\"host\":\"prod\",\"workers\":8,\"cache\":{\"ttl\":300}},\"routes\":[\"api\"],\"owner\":null,\"debug\":false,\"tags\":[\"stable\"]}\n",
+    "hotfix.json": "{\"service\":{\"workers\":12,\"cache\":{\"enabled\":false,\"ttl\":0}},\"routes\":[],\"tags\":[\"hotfix\"]}\n",
+    "policy.json": "{\"maxWorkers\":6,\"omitRoot\":[\"internal\",\"temporary\"]}\n"
+  },
+  "editable": [
+    "resolved.json"
+  ],
+  "expected": {
+    "service": {
+      "host": "prod",
+      "workers": 6,
+      "cache": {
+        "enabled": false,
+        "ttl": 0
+      }
+    },
+    "routes": [],
+    "debug": false,
+    "tags": [
+      "hotfix"
+    ]
+  }
+}

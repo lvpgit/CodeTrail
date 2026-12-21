@@ -32,7 +32,7 @@ from rich.theme import Theme
 
 from codetrail import __version__
 from codetrail.agent import Agent, AgentCallbacks
-from codetrail.config import Settings
+from codetrail.config import CONTEXT_INT_FIELDS, Settings
 from codetrail.memory_commands import describe, handle_memory_command
 from codetrail.memory_store import Memory, MemoryStore, MemoryStoreError
 from codetrail.planning import Plan
@@ -40,6 +40,7 @@ from codetrail.session_state import SessionState
 from codetrail.session_store import SessionRecord, SessionStore, SessionStoreError
 from codetrail.skills import SkillCatalog, SkillError
 from codetrail.tools import AskUserTool, ToolResult, create_tool_registry
+from codetrail.tools.extra_tests_tool import decision_label
 from codetrail.tracing import TraceStore
 
 if TYPE_CHECKING:
@@ -152,6 +153,12 @@ def _format_tool_summary(tool_name: str, input_data: dict[str, Any]) -> str:
         return escape(str(input_data.get("name", ""))[:64])
     if tool_name == "Bash":
         return input_data.get("command", "")[:100]
+    if tool_name == "RunExtraTests":
+        return "运行临时 pytest 补充用例"
+    if tool_name == "SkipExtraTests":
+        return "记录跳过补测的原因"
+    if tool_name == "ReportTestConflict":
+        return "报告补测断言与需求的冲突"
     if tool_name in ("Read", "Write", "Edit"):
         return input_data.get("path", "")[:100]
     if tool_name in ("Grep",):
@@ -212,7 +219,10 @@ def _trace_reply(data: dict) -> str:
     if stop == "end_turn":
         if data.get("has_text") is False:
             return "未返回文本"
-        replies = {"main": "最终答复", "subagent": "子任务答复", "summary": "返回摘要"}
+        replies = {
+            "main": "最终答复", "subagent": "子任务答复", "summary": "返回摘要",
+            "verifier": "未给出补测决策",
+        }
         return replies[data["role"]]
     return "结束生成"
 
@@ -227,9 +237,13 @@ def _trace_timeline(steps: list[tuple[int, dict]]) -> Table:
     labels = {
         "prepare": "准备上下文", "memory": "记忆检索", "approval": "人工审批",
         "summary": "生成摘要", "preview": "输出预览", "subagent": "子任务",
-        "correction": "纠错反馈",
+        "correction": "纠错反馈", "extra_decision": "补测决策",
+        "verifier": "独立验证",
     }
-    roles = {"main": "主 Agent", "subagent": "子 Agent", "summary": "上下文摘要"}
+    roles = {
+        "main": "主 Agent", "subagent": "子 Agent", "summary": "上下文摘要",
+        "verifier": "独立验证器",
+    }
     number = 0
     for depth, step in steps:
         kind, data, status = step["kind"], step["data"], step["status"]
@@ -241,6 +255,8 @@ def _trace_timeline(steps: list[tuple[int, dict]]) -> Table:
             detail = f"in {data.get('input_tokens', '?')}"
             if status != "ok":
                 detail = data.get("error", "未收到完整回复")
+            if "max_tokens" in data:
+                detail += f" · 输出上限 {data['max_tokens']}"
             table.add_row(
                 str(start), Text(f"{indent}模型请求 #{number}", style="bold cyan"),
                 Text(status), str(duration), Text(f"{source} · {detail}"),
@@ -257,15 +273,21 @@ def _trace_timeline(steps: list[tuple[int, dict]]) -> Table:
 
         label = labels.get(kind, kind)
         details = " ".join(f"{k}={v}" for k, v in data.items() if k not in ("name", "call_id"))
-        if kind == "tool":
+        if kind == "extra_decision":
+            details = decision_label(data)
+        elif kind == "tool":
             label = "工具未执行" if status in ("denied", "unknown", "skipped") else "工具执行"
             details = f"{data['name']}  {details}".rstrip()
             if "attempt" in data and "verification" in data:
-                label = "测试验证"
+                label = "补充测试" if data["name"] == "RunExtraTests" else "测试验证"
+                if data.get("auto_retry"):
+                    label = "自动复测"
                 details = (
                     f"pytest 第 {data['attempt']} 次 · {data['verification']} · "
                     f"退出码 {data.get('exit_code', '-')} · 累计失败 {data['failures']}"
                 )
+                if "failure_kind" in data:
+                    details += f" · {data['failure_kind']}"
             if data["name"] == "TodoWrite" and status == "ok":
                 label = "计划更新"
                 details = (
@@ -533,8 +555,8 @@ class REPL:
                 command = user_input.split(maxsplit=1)[0].lower()
                 if command == "/verify":
                     # 带任务的 /verify 继续交给 Agent.run() 判断验证要求，单独输入时只显示用法。
-                    if user_input.lower() == "/verify":
-                        self.console.print("用法 /verify <需要 pytest 验证的任务>", style="info")
+                    if user_input.lower().split() in (["/verify"], ["/verify", "--extra"]):
+                        self.console.print(Text("用法 /verify [--extra] <任务>"), style="info")
                         continue
                 elif command == "/skill":
                     try:
@@ -964,7 +986,7 @@ class REPL:
             ("/compact",        "Summarize older context using the current model (API call)"),
             ("/usage",          "Display cumulative token usage statistics"),
             ("/plan [clear]",   "Show or clear the current session's task plan"),
-            ("/verify <task>",  "Require a passing pytest run before reporting completion"),
+            ("/verify [--extra] <任务>", "要求 pytest 通过，默认按需补测，--extra 强制补测"),
             ("/trace [list|ID]", "Show the latest task, recent traces or one trace by ID"),
             ("/mcp",            "Show MCP connection status and tool names"),
             ("/memory [help]",  "List project memories or show search/add/update/delete syntax"),
@@ -984,9 +1006,9 @@ class REPL:
         空参数显示合并后配置；set KEY VALUE 修改本地配置；global KEY VALUE 修改全局配置；unset KEY 删除本地字段；path 显示配置路径。
         """
         from codetrail.codetrail_config import (
+            _KNOWN_FIELDS,
             GLOBAL_CONFIG_PATH,
             CodeTrailConfig,
-            _KNOWN_FIELDS,
             local_config_path,
             set_config_value,
             unset_config_value,
@@ -1105,17 +1127,10 @@ class REPL:
                 "max_tokens": "CODETRAIL_MAX_TOKENS",
                 "max_turns":  "CODETRAIL_MAX_TURNS",
                 "auto_compact": "CODETRAIL_AUTO_COMPACT",
-                "context_budget": "CODETRAIL_CONTEXT_BUDGET",
-                "summary_max_tokens": "CODETRAIL_SUMMARY_MAX_TOKENS",
-                "compact_keep_recent": "CODETRAIL_COMPACT_KEEP_RECENT",
-                "memory_top_k": "CODETRAIL_MEMORY_TOP_K",
-                "memory_max_tokens": "CODETRAIL_MEMORY_MAX_TOKENS",
+                **{key: "CODETRAIL_" + key.upper() for key in CONTEXT_INT_FIELDS},
             }
             # 摘要配置沿用数值配置的合并规则：本地 JSON > 全局 JSON > 环境变量。
-            if field in (
-                "auto_compact", "context_budget", "summary_max_tokens", "compact_keep_recent",
-                "memory_top_k", "memory_max_tokens",
-            ):
+            if field in ("auto_compact", *CONTEXT_INT_FIELDS):
                 if local_val is not None:
                     return f"local:{local_path.name}"
                 if global_val is not None:
@@ -1161,21 +1176,9 @@ class REPL:
             ("auto_approve", str(s.auto_approve),   local_cfg.auto_approve, "auto_approve"),
             ("timeout",      str(s.timeout),         local_cfg.timeout,      "timeout"),
             ("auto_compact", str(s.auto_compact), local_cfg.auto_compact, "auto_compact"),
-            ("context_budget", str(s.context_budget), local_cfg.context_budget, "context_budget"),
-            (
-                "summary_max_tokens", str(s.summary_max_tokens),
-                local_cfg.summary_max_tokens, "summary_max_tokens",
-            ),
-            (
-                "compact_keep_recent", str(s.compact_keep_recent),
-                local_cfg.compact_keep_recent, "compact_keep_recent",
-            ),
-            ("memory_top_k", str(s.memory_top_k), local_cfg.memory_top_k, "memory_top_k"),
-            (
-                "memory_max_tokens", str(s.memory_max_tokens),
-                local_cfg.memory_max_tokens, "memory_max_tokens",
-            ),
         ]
+        for key in CONTEXT_INT_FIELDS:
+            rows.append((key, str(getattr(s, key)), getattr(local_cfg, key), key))
         for field_name, value, local_val, field_key in rows:
             global_val = getattr(global_cfg, field_key, None)
             src = _source(field_key, local_val, global_val)
@@ -1302,7 +1305,7 @@ class REPL:
                 f"[dim]{summary}[/]"
             )
             self.console.print(
-                f"  [agent.turn]Starting sub-agent …[/]"
+                "  [agent.turn]Starting sub-agent …[/]"
             )
         else:
             self.console.print(
@@ -1515,7 +1518,7 @@ class REPL:
             ("auth_token",   "Auth token (ANTHROPIC_AUTH_TOKEN)",   cfg.auth_token),
             ("base_url",     "Base URL (e.g. Qwen / Moonshot proxy)", cfg.base_url),
             ("model",        "Model name",                           cfg.model),
-            ("max_tokens",   "Max tokens per response",             cfg.max_tokens),
+            ("max_tokens",   "Max output tokens for main and sub-agents", cfg.max_tokens),
             ("max_turns",    "Max agentic turns",                    cfg.max_turns),
             ("auto_approve", "Auto-approve all tools? (true/false)", cfg.auto_approve),
         ]
@@ -1632,6 +1635,12 @@ class REPL:
                 padding=(0, 1),
             ))
 
+        elif tool_name == "RunExtraTests":
+            self.console.print(Panel(
+                Text(str(input_data.get("code", ""))),
+                title="允许在本机执行以下临时 pytest 测试吗？",
+                border_style="warning",
+            ))
         elif tool_name == "Edit":
             self._print_edit_diff(
                 path=input_data.get("path", ""),
@@ -1752,7 +1761,7 @@ class REPL:
         if local_path.is_file():
             cfg_parts.append(f"[cfg.source]local: {local_path.name}[/]")
         if GLOBAL_CONFIG_PATH.is_file():
-            cfg_parts.append(f"[cfg.source]global: ~/.codetrail/[/]")
+            cfg_parts.append("[cfg.source]global: ~/.codetrail/[/]")
         cfg_status = "  ".join(cfg_parts) if cfg_parts else "[cfg.missing]no config file[/]"
 
         info_lines = [
@@ -1816,8 +1825,8 @@ async def run_single_prompt(settings: Settings, prompt: str) -> str:
     """
     console = Console(theme=THEME)
     command = prompt.strip().split(maxsplit=1)
-    if len(command) == 1 and command[0].lower() == "/verify":
-        console.print("用法 /verify <需要 pytest 验证的任务>", style="info")
+    if prompt.lower().split() in (["/verify"], ["/verify", "--extra"]):
+        console.print("用法 /verify [--extra] <任务>", style="info", markup=False)
         return ""
     trace_store = TraceStore(Path.home() / ".codetrail" / "traces.db", settings.working_dir)
     if command and command[0].lower() == "/trace":

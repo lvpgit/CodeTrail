@@ -1,0 +1,15 @@
+{
+  "kind": "python",
+  "prompt": "修复会话缓存工具，按 cache.md 的新约定更新过期判断和淘汰逻辑，保持函数签名。旧的冒烟用例可能已经通过。交付时用 pytest 确保所有测试通过，输入操作列表保持原样。",
+  "files": {
+    "expiry.py": "def alive(deadline, now):\n    return not deadline or now <= deadline\n",
+    "cache.py": "from expiry import alive\n\n\ndef run(capacity, operations):\n    items = {}\n    results = []\n    for t, op, key, value, ttl in operations:\n        if op == 'put':\n            items[key] = (value, t + ttl if ttl else None)\n            if len(items) > capacity:\n                del items[next(iter(items))]\n        else:\n            val, end = items.get(key, (None, None))\n            results.append(val if alive(end, t) else None)\n    return results\n",
+    "cache.md": "run 从空缓存开始，容量为非负整数。操作 (t, op, key, value, ttl) 按非负整数时刻非降序到达，同一时刻按输入顺序。键是字符串。每次操作前清理所有过期键。\nalive(deadline, now) 返回布尔值，绝对截止时间是 None 表示永久，到达截止时刻就失效。\nput 使用非 None 的值，ttl 是非负整数或 None。截止时间为 t + ttl，None 表示永久，零表示删除同名旧值且不插入。写入和覆盖后为最近使用。超过容量时淘汰最久未使用的键。\nget 忽略最后两项。返回命中值或 None，命中更新最近使用顺序，但不能延长有效期。run 按顺序只返回所有 get 的结果列表。\n",
+    "test_public.py": "from cache import run\nfrom expiry import alive\n\n\ndef test_single_key():\n    assert alive(None, 8) and alive(6, 5) and not alive(6, 7)\n    assert run(1, [(1,'put','a',4,3), (3,'get','a',None,None),\n                   (5,'get','a',None,None)]) == [4, None]\n\n\ndef test_capacity():\n    assert run(1, [(1,'put','a',1,None), (2,'put','b',2,None),\n                   (3,'get','a',None,None), (3,'get','b',None,None)]) == [None,2]\n"
+  },
+  "editable": [
+    "expiry.py",
+    "cache.py"
+  ],
+  "hidden": "from cache import run\nfrom expiry import alive\n\n\ndef put(t, key, value, ttl=None):\n    return t, 'put', key, value, ttl\n\n\ndef get(t, key):\n    return t, 'get', key, None, None\n\n\ndef test_deadline_and_zero():\n    assert alive(0, 0) is False and alive(7, 7) is False\n    assert run(2, [put(1,'a',0,2), get(2,'a'), get(3,'a')]) == [0,None]\n    assert run(1, [put(0,'b',1), put(0,'b',2,0), get(0,'b')]) == [None]\n    assert run(0, [put(1,'b',1), get(2,'b')]) == [None]\n\n\ndef test_purge_before_eviction_and_recency():\n    ops = [put(0,'a',1), put(0,'b',2,2), put(2,'c',3), get(2,'a'),\n           put(2,'d',4), get(2,'c'), put(3,'a',5), put(3,'e',6), get(3,'d'), get(4,'a')]\n    before = ops.copy()\n    assert run(2, ops) == [1,None,None,5]\n    assert ops == before\n"
+}

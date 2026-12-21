@@ -1,0 +1,13 @@
+{
+  "kind": "python",
+  "prompt": "修复 apply_ops(initial, ops) 的嵌套保存点。按 transactions.md 保持操作语义，不能修改参数。用 pytest 确保所有测试通过。",
+  "files": {
+    "transactions.py": "def apply_ops(initial, ops):\n    data = dict(initial)\n    snapshots = {}\n    reads = []\n    for op, name, value in ops:\n        if op == 'put':\n            data[name] = value\n        elif op == 'delete':\n            data.pop(name, None)\n        elif op == 'get':\n            reads.append(data.get(name))\n        elif op == 'save':\n            snapshots[name] = data\n        elif op == 'rollback':\n            data = snapshots.pop(name, data)\n        elif op == 'release':\n            snapshots.pop(name, None)\n    return data, reads\n",
+    "transactions.md": "initial 为字符串键到整数的字典。每条操作是 (op, name, value)，除 put 外忽略 value。返回 (最终数据字典, 按序所有 get 的结果列表)。put 覆盖键，delete 删除键，键不存在则忽略，get 查不到时返回 None。\nsave 压入具名的当前数据快照，保存点可以重名。rollback 和 release 都只定位最近的同名点，找不到则忽略。rollback 将数据回到该快照，丢弃其后所有保存点，保留命中点以便重复回滚。release 丢弃该点及其后的所有点，当前数据保持不变。早先的同名点在遮蔽解除后仍然有效。操作历史中的读取结果不回滚。\n",
+    "test_public.py": "from transactions import apply_ops\n\n\ndef test_repeat_after_nested_release():\n    ops = [('save','a',None), ('put','x',4), ('save','b',None),\n           ('put','x',5), ('release','b',None), ('get','x',None),\n           ('rollback','a',None), ('get','x',None), ('delete','x',None),\n           ('rollback','a',None), ('get','x',None)]\n    assert apply_ops({'x':0}, ops) == ({'x':0}, [5,0,0])\n\n\ndef test_shadow():\n    ops = [('save','s',None), ('put','k',1), ('save','s',None),\n           ('put','k',2), ('rollback','s',None), ('get','k',None),\n           ('release','s',None), ('rollback','s',None)]\n    assert apply_ops({}, ops) == ({}, [1])\n"
+  },
+  "editable": [
+    "transactions.py"
+  ],
+  "hidden": "from transactions import apply_ops\n\n\ndef test_rollback_invalidates_later_points():\n    start = {'y': 1}\n    ops = [('save','s',0), ('delete','y',0), ('save','b',0), ('rollback','s',0),\n           ('put','y',0), ('rollback','b',0), ('get','y',0), ('rollback','s',0),\n           ('get','y',0), ('get','missing',0)]\n    before = ops[:]\n    assert apply_ops(start, ops) == ({'y':1}, [0,1,None])\n    assert start == {'y':1} and ops == before\n\n\ndef test_release_invalidates_inner():\n    ops = [('save','x',0), ('put','x',1), ('save','y',0), ('put','x',2),\n           ('release','x',0), ('rollback','y',0), ('rollback','x',0), ('delete','z',0)]\n    assert apply_ops({}, ops) == ({'x':2}, [])\n    assert apply_ops({}, []) == ({}, [])\n"
+}

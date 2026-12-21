@@ -1,7 +1,7 @@
 """codetrail.json 持久化配置支持。
 
 提供全局 ~/.codetrail/codetrail.json 和工作目录本地配置的读写。字段均可省略；本地配置优先于全局，之后按 apply_to 的字段规则合入 Settings，最后由 CLI 覆盖。
-支持 api_key、auth_token、base_url、model、max_tokens、max_turns、auto_approve 和 timeout。文件可能包含凭据：Unix 写入后设置为 0o600；Windows 应放在用户私有目录。
+可分别配置主模型、补测和摘要的输出上限。文件可能包含凭据，Unix 写入后设置为 0o600，Windows 应放在用户私有目录。
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ import stat
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+from codetrail.config import CONTEXT_INT_FIELDS
 
 logger = logging.getLogger("codetrail")
 
@@ -40,11 +42,7 @@ _KNOWN_FIELDS: frozenset[str] = frozenset({
     "auto_approve",
     "timeout",
     "auto_compact",
-    "context_budget",
-    "summary_max_tokens",
-    "compact_keep_recent",
-    "memory_top_k",
-    "memory_max_tokens",
+    *CONTEXT_INT_FIELDS,
     "mcp_servers",
 })
 
@@ -58,7 +56,7 @@ class CodeTrailConfig:
     """可修改的 codetrail.json 配置快照。
 
     所有字段默认 None，表示本层未设置；序列化时省略 None 和私有字段。
-    api_key/auth_token 为凭据；base_url 为接口地址；model 为模型；max_tokens 为单次输出限制；max_turns 为任务轮数；auto_approve 控制自动批准；timeout 为 HTTP 超时秒数；_source_path 记录读取来源。
+    max_tokens 用于主模型，verifier_max_tokens 与 verifier_retry_max_tokens 分别控制补测首次和重试的上限。
     """
 
     api_key:      str | None  = None
@@ -72,6 +70,8 @@ class CodeTrailConfig:
     auto_compact: bool | None = None
     context_budget: int | None = None
     summary_max_tokens: int | None = None
+    verifier_max_tokens: int | None = None
+    verifier_retry_max_tokens: int | None = None
     compact_keep_recent: int | None = None
     memory_top_k: int | None = None
     memory_max_tokens: int | None = None
@@ -118,11 +118,7 @@ class CodeTrailConfig:
             auto_approve = data.get("auto_approve"),
             timeout      = data.get("timeout"),
             auto_compact = data.get("auto_compact"),
-            context_budget = data.get("context_budget"),
-            summary_max_tokens = data.get("summary_max_tokens"),
-            compact_keep_recent = data.get("compact_keep_recent"),
-            memory_top_k = data.get("memory_top_k"),
-            memory_max_tokens = data.get("memory_max_tokens"),
+            **{key: data.get(key) for key in CONTEXT_INT_FIELDS},
             mcp_servers = data.get("mcp_servers"),
             _source_path = source,
         )
@@ -175,10 +171,7 @@ class CodeTrailConfig:
                            else global_cfg.timeout,
             _source_path = working_dir / CONFIG_FILENAME,
         )
-        for key in (
-            "auto_compact", "context_budget", "summary_max_tokens", "compact_keep_recent",
-            "memory_top_k", "memory_max_tokens", "mcp_servers",
-        ):
+        for key in ("auto_compact", *CONTEXT_INT_FIELDS, "mcp_servers"):
             local_value = getattr(local_cfg, key)
             setattr(merged, key, local_value if local_value is not None else getattr(global_cfg, key))
         return merged
@@ -235,10 +228,7 @@ class CodeTrailConfig:
             settings.auto_approve = self.auto_approve
         if self.timeout is not None:
             settings.timeout = self.timeout
-        for key in (
-            "auto_compact", "context_budget", "summary_max_tokens", "compact_keep_recent",
-            "memory_top_k", "memory_max_tokens",
-        ):
+        for key in ("auto_compact", *CONTEXT_INT_FIELDS):
             value = getattr(self, key)
             if value is not None:
                 if key == "auto_compact" and not isinstance(value, bool):
@@ -298,10 +288,7 @@ def set_config_value(key: str, value: Any, global_: bool = False,
         from codetrail.mcp_config import parse_mcp_servers
         value = json.loads(value) if isinstance(value, str) else value
         parse_mcp_servers(value)
-    elif key in (
-        "context_budget", "summary_max_tokens", "compact_keep_recent",
-        "memory_top_k", "memory_max_tokens",
-    ):
+    elif key in CONTEXT_INT_FIELDS:
         if isinstance(value, bool) or not isinstance(value, (int, str)):
             raise ValueError(f"{key} must be a positive integer")
         value = int(value)

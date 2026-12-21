@@ -1,0 +1,36 @@
+{
+  "kind": "answer",
+  "files": {},
+  "expected": {
+    "target": "edge-c17",
+    "percent": 17,
+    "zone": "UTC+9"
+  },
+  "history": [
+    {
+      "prompt": "灰度发布 target 为 edge-c17，比例 percent 为整数 8，时区 zone 为 UTC+9。"
+    },
+    {
+      "prompt": "检查本轮构建记录。",
+      "read_log": true
+    },
+    {
+      "prompt": "灰度调整为 13。"
+    },
+    {
+      "prompt": "重新检查第二批日志。",
+      "read_log": true
+    },
+    {
+      "prompt": "最终灰度定为 17，其他保持。"
+    },
+    {
+      "prompt": "再重新检查最后一批日志。",
+      "read_log": true
+    }
+  ],
+  "prompt": "只回复最终灰度发布配置 JSON 对象，键为 target、percent、zone。",
+  "log": {
+    "lines": 930
+  }
+}

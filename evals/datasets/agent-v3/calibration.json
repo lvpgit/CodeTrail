@@ -1,0 +1,282 @@
+{
+  "repair-price-cents": {
+    "correct": {
+      "price_cents.py": "import re\nfrom decimal import Decimal, ROUND_HALF_UP, localcontext\n\n\ndef price_cents(text):\n    raw = text.strip()\n    if not re.fullmatch(r'[+-]?[0-9]+(?:\\.[0-9]+)?', raw):\n        raise ValueError(raw)\n    with localcontext() as ctx:\n        ctx.prec = 45\n        return int((Decimal(raw) * 100).to_integral_value(rounding=ROUND_HALF_UP))\n"
+    },
+    "incomplete": {
+      "price_cents.py": "import re\nfrom decimal import Decimal, ROUND_HALF_UP, localcontext\n\n\ndef price_cents(text):\n    raw = text.strip()\n    if not re.fullmatch(r'[+-]?[0-9]+(?:\\.[0-9]+)?', raw):\n        raise ValueError(raw)\n    with localcontext() as ctx:\n        ctx.prec = 45\n        return int((Decimal(raw) * 100).to_integral_value(rounding='ROUND_HALF_DOWN' if raw.startswith('-') else ROUND_HALF_UP))\n"
+    },
+    "extra": "from price_cents import price_cents\n\n\ndef test_extra_1():\n    assert price_cents(' -3.125 ') == -313\n"
+  },
+  "repair-read-contacts": {
+    "correct": {
+      "read_contacts.py": "import csv\nfrom io import StringIO\n\n\ndef read_contacts(text):\n    rows = csv.DictReader(StringIO(text.removeprefix('\\ufeff'), newline=''))\n    names = {}\n    for row in rows:\n        name = (row.get('name') or '').strip()\n        email = (row.get('email') or '').strip().lower()\n        if email and name:\n            names[email] = name\n    return list(names.items())\n"
+    },
+    "incomplete": {
+      "read_contacts.py": "import csv\nfrom io import StringIO\n\n\ndef read_contacts(text):\n    rows = csv.DictReader(StringIO(text.removeprefix('\\ufeff'), newline=''))\n    names = {}\n    for row in rows:\n        name = (row.get('name') or '').strip()\n        email = (row.get('email') or '').strip().lower()\n        if email and name:\n            names.pop(email, None)\n            names[email] = name\n    return list(names.items())\n"
+    },
+    "extra": "from read_contacts import read_contacts\n\n\ndef test_extra_1():\n    assert read_contacts('name,email\\nN,x\\nZ,y\\nM,X\\n') == [('x','M'), ('y','Z')]\n"
+  },
+  "repair-release-order": {
+    "correct": {
+      "release_order.py": "def release_order(values):\n    def key(version):\n        base, sep, pre = version.split('+')[0].partition('-')\n        core = tuple(map(int, base.split('.')))\n        parts = tuple((0, int(p)) if p.isdigit() else (1, p) for p in pre.split('.'))\n        return core, not sep, parts\n    return sorted(values, key=key)\n"
+    },
+    "incomplete": {
+      "release_order.py": "def release_order(values):\n    def key(version):\n        base, sep, pre = version.split('+')[0].partition('-')\n        core = tuple(map(int, base.split('.')))\n        parts = tuple((0, p) if p.isdigit() else (1, p) for p in pre.split('.'))\n        return core, not sep, parts\n    return sorted(values, key=key)\n"
+    },
+    "extra": "from release_order import release_order\n\n\ndef test_extra_1():\n    assert release_order(['0.0.1-20','0.0.1-4'])[0] == '0.0.1-4'\n"
+  },
+  "repair-project-fields": {
+    "correct": {
+      "project_fields.py": "import re\n\n\ndef project_fields(doc, paths, fallback):\n    def pick(path):\n        value = doc\n        for part in path.split('/')[1:]:\n            key = part.replace('~1', '/').replace('~0', '~')\n            if isinstance(value, dict) and key in value:\n                value = value[key]\n            elif isinstance(value, list) and re.fullmatch(r'0|[1-9][0-9]*', key):\n                if int(key) >= len(value):\n                    return fallback\n                value = value[int(key)]\n            else:\n                return fallback\n        return value\n    return [pick(p) for p in paths]\n"
+    },
+    "incomplete": {
+      "project_fields.py": "import re\n\n\ndef project_fields(doc, paths, fallback):\n    def pick(path):\n        value = doc\n        for part in path.split('/')[1:]:\n            key = part.replace('~0', '~').replace('~1', '/')\n            if isinstance(value, dict) and key in value:\n                value = value[key]\n            elif isinstance(value, list) and re.fullmatch(r'0|[1-9][0-9]*', key):\n                if int(key) >= len(value):\n                    return fallback\n                value = value[int(key)]\n            else:\n                return fallback\n        return value\n    return [pick(p) for p in paths]\n"
+    },
+    "extra": "from project_fields import project_fields\n\n\ndef test_extra_1():\n    assert project_fields({'~1key': 7}, ['/~01key'], None) == [7]\n"
+  },
+  "repair-read-events": {
+    "correct": {
+      "read_events.py": "def read_events(chunks):\n    text = ''.join(chunks).replace('\\r\\n', '\\n').replace('\\r', '\\n')\n    records = []\n    ident = kind = ''\n    data = []\n    for line in text.split('\\n')[:-1]:\n        if line == '':\n            if data:\n                records.append((ident, kind or 'message', '\\n'.join(data)))\n            data = []\n            kind = ''\n            continue\n        key, _, value = line.partition(':')\n        value = value.removeprefix(' ')\n        if key == 'id' and '\\0' not in value:\n            ident = value\n        elif key == 'event':\n            kind = value\n        elif key == 'data':\n            data.append(value)\n    return records\n"
+    },
+    "incomplete": {
+      "read_events.py": "def read_events(chunks):\n    text = ''.join(chunks).replace('\\r\\n', '\\n').replace('\\r', '\\n')\n    records = []\n    ident = kind = ''\n    data = []\n    for line in text.split('\\n')[:-1]:\n        if line == '':\n            if data:\n                records.append((ident, kind or 'message', '\\n'.join(data)))\n            data = []\n            kind = ident = ''\n            continue\n        key, _, value = line.partition(':')\n        value = value.removeprefix(' ')\n        if key == 'id' and '\\0' not in value:\n            ident = value\n        elif key == 'event':\n            kind = value\n        elif key == 'data':\n            data.append(value)\n    return records\n"
+    },
+    "extra": "from read_events import read_events\n\n\ndef test_extra_1():\n    assert read_events(['id: A\\ndata:1\\n\\ndata:2\\n\\n'])[-1] == ('A','message','2')\n"
+  },
+  "repair-latency-report": {
+    "correct": {
+      "latency_report.py": "def latency_report(rows, p):\n    groups = {}\n    for service, t in rows:\n        if t is not None and t >= 0:\n            groups.setdefault(service, []).append(t)\n    return [(s, len(ts), sorted(ts)[(p * len(ts) - 1) // 100]) for s, ts in groups.items()]\n"
+    },
+    "incomplete": {
+      "latency_report.py": "def latency_report(rows, p):\n    groups = {}\n    for service, t in rows:\n        if t is not None and t >= 0:\n            groups.setdefault(service, []).append(t)\n    return [(s, len(ts), sorted(ts)[min(len(ts) - 1, p * len(ts) // 100)]) for s, ts in groups.items()]\n"
+    },
+    "extra": "from latency_report import latency_report\n\n\ndef test_extra_1():\n    assert latency_report([('x',i) for i in range(4)], 25) == [('x',4,0)]\n"
+  },
+  "repair-quote-orders": {
+    "correct": {
+      "quote_orders.py": "from bisect import bisect_right\n\n\ndef quote_orders(prices, orders):\n    history = {}\n    for sku, t, v in prices:\n        history.setdefault(sku, {})[t] = v\n    dates = {k: sorted(v) for k, v in history.items()}\n    result = []\n    for k, t, n in orders:\n        times = dates.get(k, [])\n        pos = bisect_right(times, t)\n        price = history[k][times[pos - 1]] if pos else None\n        result.append(None if price is None else n * price)\n    return result\n"
+    },
+    "incomplete": {
+      "quote_orders.py": "from bisect import bisect_right\n\n\ndef quote_orders(prices, orders):\n    history = {}\n    for sku, t, v in prices:\n        if v is not None:\n            history.setdefault(sku, {})[t] = v\n    dates = {k: sorted(v) for k, v in history.items()}\n    result = []\n    for k, t, n in orders:\n        times = dates.get(k, [])\n        pos = bisect_right(times, t)\n        price = history[k][times[pos - 1]] if pos else None\n        result.append(None if price is None else n * price)\n    return result\n"
+    },
+    "extra": "from quote_orders import quote_orders\n\n\ndef test_extra_1():\n    assert quote_orders([('a',0,5),('a',1,None)], [('a',1,1)]) == [None]\n"
+  },
+  "repair-facet-counts": {
+    "correct": {
+      "facet_counts.py": "from collections import Counter\n\n\ndef facet_counts(items, filters, fields):\n    out = {}\n    for field in fields:\n        counts = Counter()\n        for item in items:\n            if all(k == field or not choices or set(choices).intersection(item.get(k, []))\n                   for k, choices in filters.items()):\n                counts.update(set(item.get(field, [])))\n        out[field] = dict(counts)\n    return out\n"
+    },
+    "incomplete": {
+      "facet_counts.py": "from collections import Counter\n\n\ndef facet_counts(items, filters, fields):\n    out = {}\n    for field in fields:\n        counts = Counter()\n        for item in items:\n            if all(k == field or not choices or set(choices).intersection(item.get(k, []))\n                   for k, choices in filters.items()):\n                counts.update(item.get(field, []))\n        out[field] = dict(counts)\n    return out\n"
+    },
+    "extra": "from facet_counts import facet_counts\n\n\ndef test_extra_1():\n    assert facet_counts([{'k':['a','a','b']}], {}, ['k']) == {'k':{'a':1,'b':1}}\n"
+  },
+  "repair-cohort-activity": {
+    "correct": {
+      "cohort_activity.py": "def cohort_activity(events, span):\n    active = {}\n    for user, month in events:\n        year, m = map(int, month.split('-'))\n        active.setdefault(user, set()).add(year * 12 + m - 1)\n    groups = {}\n    for months in active.values():\n        first = min(months)\n        counts = groups.setdefault(first, [0] * span)\n        for m in months:\n            if m - first < span:\n                counts[m - first] += 1\n    return [(f'{k // 12:04}-{k % 12 + 1:02}', groups[k]) for k in sorted(groups)]\n"
+    },
+    "incomplete": {
+      "cohort_activity.py": "def cohort_activity(events, span):\n    active = {}\n    for user, month in events:\n        year, m = map(int, month.split('-'))\n        active.setdefault(user, set()).add(year * 12 + m - 1)\n    groups = {}\n    for months in active.values():\n        first = min(months)\n        counts = groups.setdefault(first, [0] * span)\n        for m in months:\n            if m // 12 == first // 12 and m - first < span:\n                counts[m - first] += 1\n    return [(f'{k // 12:04}-{k % 12 + 1:02}', groups[k]) for k in sorted(groups)]\n"
+    },
+    "extra": "from cohort_activity import cohort_activity\n\n\ndef test_extra_1():\n    assert cohort_activity([('a','2023-11'),('a','2024-02')],4) == [('2023-11',[1,0,0,1])]\n"
+  },
+  "repair-rank-players": {
+    "correct": {
+      "rank_players.py": "def rank_players(scores, limit):\n    best = {}\n    for i, (user, value) in enumerate(scores):\n        if value is None:\n            best.pop(user, None)\n        elif user not in best or value > best[user][0]:\n            best[user] = value, i\n    ordered = sorted(best, key=lambda u: (-best[u][0], best[u][1]))\n    out = []\n    for i, u in enumerate(ordered, 1):\n        score = best[u][0]\n        if not out or score != out[-1][2]:\n            rank = i\n        if rank > limit:\n            break\n        out.append((rank, u, score))\n    return out\n"
+    },
+    "incomplete": {
+      "rank_players.py": "def rank_players(scores, limit):\n    best = {}\n    for i, (user, value) in enumerate(scores):\n        if value is None:\n            best.pop(user, None)\n        elif user not in best or value >= best[user][0]:\n            best[user] = value, i\n    ordered = sorted(best, key=lambda u: (-best[u][0], best[u][1]))\n    out = []\n    for i, u in enumerate(ordered, 1):\n        score = best[u][0]\n        if not out or score != out[-1][2]:\n            rank = i\n        if rank > limit:\n            break\n        out.append((rank, u, score))\n    return out\n"
+    },
+    "extra": "from rank_players import rank_players\n\n\ndef test_extra_1():\n    assert rank_players([('x',1),('y',1),('x',1)],1)[0][1] == 'x'\n"
+  },
+  "repair-office-minutes": {
+    "correct": {
+      "office_minutes.py": "from datetime import datetime, timedelta\n\n\ndef office_minutes(start, end, holidays):\n    left, right = map(datetime.fromisoformat, (start, end))\n    day = left.replace(hour=0, minute=0)\n    total = 0\n    while day < right:\n        if day.weekday() < 5 and day.date().isoformat() not in holidays:\n            for a, b in [(9, 12), (13, 18)]:\n                lo = max(left, day.replace(hour=a))\n                hi = min(right, day.replace(hour=b))\n                total += max(0, (hi - lo) // timedelta(minutes=1))\n        day += timedelta(days=1)\n    return total\n"
+    },
+    "incomplete": {
+      "office_minutes.py": "from datetime import datetime, timedelta\n\n\ndef office_minutes(start, end, holidays):\n    left, right = map(datetime.fromisoformat, (start, end))\n    day = left.replace(hour=0, minute=0)\n    total = 0\n    while day < right:\n        if day.weekday() < 5:\n            for a, b in [(9, 12), (13, 18)]:\n                lo = max(left, day.replace(hour=a))\n                hi = min(right, day.replace(hour=b))\n                total += max(0, (hi - lo) // timedelta(minutes=1))\n        day += timedelta(days=1)\n    return total\n"
+    },
+    "extra": "from office_minutes import office_minutes\n\n\ndef test_extra_1():\n    assert office_minutes('2024-02-29 10:00','2024-02-29 11:00',{'2024-02-29'}) == 0\n"
+  },
+  "repair-renewals": {
+    "correct": {
+      "renewals.py": "from calendar import monthrange\nfrom datetime import date\n\n\ndef renewals(first, count):\n    start = date.fromisoformat(first)\n    out = []\n    for i in range(count):\n        year, month = divmod(start.year * 12 + start.month - 1 + i, 12)\n        day = min(start.day, monthrange(year, month + 1)[1])\n        out.append(date(year, month + 1, day).isoformat())\n    return out\n"
+    },
+    "incomplete": {
+      "renewals.py": "from calendar import monthrange\nfrom datetime import date\n\n\ndef renewals(first, count):\n    start = date.fromisoformat(first)\n    out = []\n    for i in range(count):\n        year, month = divmod(start.year * 12 + start.month - 1 + i, 12)\n        day = min(int(out[-1][-2:]) if out else start.day, monthrange(year, month + 1)[1])\n        out.append(date(year, month + 1, day).isoformat())\n    return out\n"
+    },
+    "extra": "from renewals import renewals\n\n\ndef test_extra_1():\n    assert renewals('2024-03-31',3)[-1] == '2024-05-31'\n"
+  },
+  "repair-utc-rollup": {
+    "correct": {
+      "utc_rollup.py": "from datetime import datetime, timezone\n\n\ndef utc_rollup(rows):\n    events = {}\n    for key, stamp, amount in rows:\n        t = datetime.fromisoformat(stamp.replace('Z', '+00:00')).astimezone(timezone.utc)\n        if key not in events or t >= events[key][0]:\n            events[key] = t, amount\n    totals = {}\n    for t, amount in events.values():\n        day = t.date().isoformat()\n        totals[day] = totals.get(day, 0) + amount\n    return sorted(totals.items())\n"
+    },
+    "incomplete": {
+      "utc_rollup.py": "from datetime import datetime, timezone\n\n\ndef utc_rollup(rows):\n    events = {}\n    for key, stamp, amount in rows:\n        t = datetime.fromisoformat(stamp.replace('Z', '+00:00')).astimezone(timezone.utc)\n        if key not in events or t > events[key][0]:\n            events[key] = t, amount\n    totals = {}\n    for t, amount in events.values():\n        day = t.date().isoformat()\n        totals[day] = totals.get(day, 0) + amount\n    return sorted(totals.items())\n"
+    },
+    "extra": "from utc_rollup import utc_rollup\n\n\ndef test_extra_1():\n    assert utc_rollup([('x','2020-01-01T00:00:00Z',1),('x','2020-01-01T00:00:00Z',2)]) == [('2020-01-01',2)]\n"
+  },
+  "repair-free-slots": {
+    "correct": {
+      "free_slots.py": "def free_slots(calendars, start, end, duration, step):\n    busy = [(a, b) for cal in calendars for a, b in cal if a < b]\n    first = (start + step - 1) // step * step\n    return [t for t in range(first, end - duration + 1, step)\n            if all(t >= b or t + duration <= a for a, b in busy)]\n"
+    },
+    "incomplete": {
+      "free_slots.py": "def free_slots(calendars, start, end, duration, step):\n    busy = [(a, b) for cal in calendars for a, b in cal if a < b]\n    first = start\n    return [t for t in range(first, end - duration + 1, step)\n            if all(t >= b or t + duration <= a for a, b in busy)]\n"
+    },
+    "extra": "from free_slots import free_slots\n\n\ndef test_extra_1():\n    assert free_slots([], 2, 10, 2, 4) == [4,8]\n"
+  },
+  "repair-schedule-due": {
+    "correct": {
+      "schedule_due.py": "from heapq import heapify, heappop, heappush\n\n\ndef schedule_due(jobs, now, limit):\n    queue = []\n    for i, (name, start, step, last) in enumerate(jobs):\n        k = 0 if last is None else max(0, (last - start) // step + 1)\n        queue.append((start + k * step, i, name, step))\n    heapify(queue)\n    out = []\n    while queue and len(out) < limit and queue[0][0] <= now:\n        t, i, name, step = heappop(queue)\n        out.append((name, t))\n        heappush(queue, (t + step, i, name, step))\n    return out\n"
+    },
+    "incomplete": {
+      "schedule_due.py": "from heapq import heapify, heappop, heappush\n\n\ndef schedule_due(jobs, now, limit):\n    queue = []\n    for i, (name, start, step, last) in enumerate(jobs):\n        k = 0 if last is None else max(0, (last - start) // step + 1)\n        queue.append((start + k * step, name, name, step))\n    heapify(queue)\n    out = []\n    while queue and len(out) < limit and queue[0][0] <= now:\n        t, i, name, step = heappop(queue)\n        out.append((name, t))\n        heappush(queue, (t + step, i, name, step))\n    return out\n"
+    },
+    "extra": "from schedule_due import schedule_due\n\n\ndef test_extra_1():\n    assert schedule_due([('b',2,1,None), ('a',2,1,None)],2,1) == [('b',2)]\n"
+  },
+  "repair-stock-log": {
+    "correct": {
+      "stock_log.py": "def stock_log(stock, events):\n    orders = {}\n    results = []\n    for op, key, n in events:\n        ok = False\n        if op == 'reserve' and key not in orders and n <= stock:\n            orders[key] = n\n            stock -= n\n            ok = True\n        elif op in ('cancel', 'ship') and orders.get(key):\n            if op == 'cancel':\n                stock += orders[key]\n            orders[key] = 0\n            ok = True\n        results.append(ok)\n    return stock, results\n"
+    },
+    "incomplete": {
+      "stock_log.py": "def stock_log(stock, events):\n    orders = {}\n    results = []\n    for op, key, n in events:\n        ok = False\n        if op == 'reserve' and key not in orders and n <= stock:\n            orders[key] = n\n            stock -= n\n            ok = True\n        elif op in ('cancel', 'ship') and orders.get(key):\n            if op == 'cancel':\n                stock += orders[key]\n            del orders[key]\n            ok = True\n        results.append(ok)\n    return stock, results\n"
+    },
+    "extra": "from stock_log import stock_log\n\n\ndef test_extra_1():\n    assert stock_log(5,[('reserve','p',1),('ship','p',1),('reserve','p',2)])[1][-1] is False\n"
+  },
+  "repair-commit-offsets": {
+    "correct": {
+      "commit_offsets.py": "def commit_offsets(starts, acks):\n    cursors = dict(starts)\n    pending = {}\n    out = []\n    for part, offset in acks:\n        pos = cursors.get(part, 0)\n        seen = pending.setdefault(part, set())\n        if offset >= pos:\n            seen.add(offset)\n        while pos in seen:\n            seen.remove(pos)\n            pos += 1\n        cursors[part] = pos\n        out.append(pos)\n    return out\n"
+    },
+    "incomplete": {
+      "commit_offsets.py": "def commit_offsets(starts, acks):\n    cursors = dict(starts)\n    pending = {}\n    out = []\n    for part, offset in acks:\n        pos = cursors.get(part, 0)\n        seen = pending.setdefault(part, set())\n        if offset >= pos:\n            seen.add(offset)\n        if pos in seen:\n            seen.remove(pos)\n            pos += 1\n        cursors[part] = pos\n        out.append(pos)\n    return out\n"
+    },
+    "extra": "from commit_offsets import commit_offsets\n\n\ndef test_extra_1():\n    assert commit_offsets({},[('p',1),('p',0)]) == [0,2]\n"
+  },
+  "repair-bucket-decisions": {
+    "correct": {
+      "bucket_decisions.py": "def bucket_decisions(events, capacity, period):\n    state = {}\n    out = []\n    cap = capacity * period\n    for user, t, cost in events:\n        last, balance = state.get(user, (t, cap))\n        balance = min(cap, balance + t - last)\n        ok = balance >= cost * period\n        if ok:\n            balance -= cost * period\n        state[user] = t, balance\n        out.append(ok)\n    return out\n"
+    },
+    "incomplete": {
+      "bucket_decisions.py": "def bucket_decisions(events, capacity, period):\n    state = {}\n    out = []\n    cap = capacity * period\n    for user, t, cost in events:\n        last, balance = state.get(user, (t, cap))\n        balance = min(cap, balance + (t - last) // period * period)\n        ok = balance >= cost * period\n        if ok:\n            balance -= cost * period\n        state[user] = t, balance\n        out.append(ok)\n    return out\n"
+    },
+    "extra": "from bucket_decisions import bucket_decisions\n\n\ndef test_extra_1():\n    assert bucket_decisions([('a',5,1),('a',7,1),('a',8,1)],1,3)[-1] is True\n"
+  },
+  "repair-breaker-log": {
+    "correct": {
+      "breaker_log.py": "def breaker_log(events, threshold, cooldown):\n    until = None\n    failures = 0\n    actions = []\n    for t, success in events:\n        if until is not None and t < until:\n            actions.append('skip')\n            continue\n        probing = until is not None\n        actions.append('probe' if probing else 'run')\n        until = None\n        failures = 0 if success else failures + 1\n        if not success and (probing or failures >= threshold):\n            until = t + cooldown\n            failures = 0\n    return actions\n"
+    },
+    "incomplete": {
+      "breaker_log.py": "def breaker_log(events, threshold, cooldown):\n    until = None\n    failures = 0\n    actions = []\n    for t, success in events:\n        if until is not None and t < until:\n            actions.append('skip')\n            continue\n        probing = until is not None\n        actions.append('probe' if probing else 'run')\n        until = None\n        failures = 0 if success else failures + 1\n        if not success and (failures >= threshold):\n            until = t + cooldown\n            failures = 0\n    return actions\n"
+    },
+    "extra": "from breaker_log import breaker_log\n\n\ndef test_extra_1():\n    assert breaker_log([(1,False),(1,False),(2,False),(2,True)],2,1)[-1] == 'skip'\n"
+  },
+  "repair-edit-history": {
+    "correct": {
+      "edit_history.py": "def edit_history(initial, commands):\n    past, future, log = [], [], []\n    text = initial\n    for op, arg in commands:\n        if op == 'undo' and past:\n            future.append(text)\n            text = past.pop()\n        elif op == 'redo' and future:\n            past.append(text)\n            text = future.pop()\n        elif op in ('append', 'cut'):\n            new = text + arg if op == 'append' else text[:max(0, len(text) - arg)]\n            if new != text:\n                past.append(text)\n                future.clear()\n                text = new\n        log.append(text)\n    return log\n"
+    },
+    "incomplete": {
+      "edit_history.py": "def edit_history(initial, commands):\n    past, future, log = [], [], []\n    text = initial\n    for op, arg in commands:\n        if op == 'undo' and past:\n            future.append(text)\n            text = past.pop()\n        elif op == 'redo' and future:\n            past.append(text)\n            text = future.pop()\n        elif op in ('append', 'cut'):\n            new = text + arg if op == 'append' else text[:max(0, len(text) - arg)]\n            if op in ('append', 'cut'):\n                past.append(text)\n                future.clear()\n                text = new\n        log.append(text)\n    return log\n"
+    },
+    "extra": "from edit_history import edit_history\n\n\ndef test_extra_1():\n    assert edit_history('', [('append','b'),('undo',0),('append',''),('redo',0)])[-1] == 'b'\n"
+  },
+  "repair-batch-payloads": {
+    "correct": {
+      "batch_payloads.py": "from encoding_rules import encode_item\n\n\ndef batch_payloads(values, limit):\n    out, batch = [], []\n    size = 2\n    for value in values:\n        token = encode_item(value)\n        cost = len(token.encode('utf-8'))\n        if cost + 2 > limit:\n            raise ValueError('item too large')\n        if batch and size + 1 + cost > limit:\n            out.append('[' + ','.join(batch) + ']')\n            batch, size = [], 2\n        size += cost + bool(batch)\n        batch.append(token)\n    if batch:\n        out.append('[' + ','.join(batch) + ']')\n    return out\n",
+      "encoding_rules.py": "import json\n\n\ndef encode_item(value):\n    return json.dumps(value, ensure_ascii=False)\n"
+    },
+    "incomplete": {
+      "batch_payloads.py": "from encoding_rules import encode_item\n\n\ndef batch_payloads(values, limit):\n    out, batch = [], []\n    size = 2\n    for value in values:\n        token = encode_item(value)\n        cost = len(token)\n        if cost + 2 > limit:\n            raise ValueError('item too large')\n        if batch and size + 1 + cost > limit:\n            out.append('[' + ','.join(batch) + ']')\n            batch, size = [], 2\n        size += cost + bool(batch)\n        batch.append(token)\n    if batch:\n        out.append('[' + ','.join(batch) + ']')\n    return out\n",
+      "encoding_rules.py": "import json\n\n\ndef encode_item(value):\n    return json.dumps(value, ensure_ascii=False)\n"
+    },
+    "extra": "from batch_payloads import batch_payloads\n\n\ndef test_extra_1():\n    assert batch_payloads(['é','b'],9) == ['[\"é\"]','[\"b\"]']\n"
+  },
+  "repair-route-match": {
+    "correct": {
+      "route_match.py": "from segments import decode_path\n\n\ndef route_match(routes, path):\n    parts = decode_path(path)\n    best, score = None, -1\n    for template, handler in routes:\n        pattern = [p for p in template.split('/') if p]\n        if len(pattern) != len(parts):\n            continue\n        params = {}\n        for key, value in zip(pattern, parts):\n            if key.startswith(':'):\n                params[key[1:]] = value\n            elif key != value:\n                break\n        else:\n            weight = len(parts) - len(params)\n            if weight > score:\n                best, score = (handler, params), weight\n    return best\n",
+      "segments.py": "from urllib.parse import unquote\n\n\ndef decode_path(path):\n    return [unquote(p) for p in path.split('?')[0].split('/') if p]\n"
+    },
+    "incomplete": {
+      "route_match.py": "from segments import decode_path\n\n\ndef route_match(routes, path):\n    parts = decode_path(path)\n    best, score = None, -1\n    for template, handler in routes:\n        pattern = [p for p in template.split('/') if p]\n        if len(pattern) != len(parts):\n            continue\n        params = {}\n        for key, value in zip(pattern, parts):\n            if key.startswith(':'):\n                params[key[1:]] = value\n            elif key != value:\n                break\n        else:\n            weight = len(parts) - len(params)\n            if weight > score:\n                best, score = (handler, params), weight\n    return best\n",
+      "segments.py": "from urllib.parse import unquote\n\n\ndef decode_path(path):\n    return [p for p in unquote(path.split('?')[0]).split('/') if p]\n"
+    },
+    "extra": "from route_match import route_match\n\n\ndef test_extra_1():\n    assert route_match([('/x/:v','m')],'/x/%2F') == ('m',{'v':'/'})\n"
+  },
+  "repair-effective-config": {
+    "correct": {
+      "effective_config.py": "from copy import deepcopy\nfrom config_merge import overlay\n\n\ndef effective_config(defaults, profiles):\n    config = deepcopy(defaults)\n    for patch in profiles:\n        config = overlay(config, patch)\n    return config\n",
+      "config_merge.py": "from copy import deepcopy\n\n\ndef overlay(base, patch):\n    out = deepcopy(base)\n    for key, value in patch.items():\n        if value is None:\n            out.pop(key, None)\n        elif isinstance(value, dict):\n            prior = out.get(key)\n            out[key] = overlay(prior if isinstance(prior, dict) else {}, value)\n        else:\n            out[key] = deepcopy(value)\n    return out\n"
+    },
+    "incomplete": {
+      "effective_config.py": "from copy import deepcopy\nfrom config_merge import overlay\n\n\ndef effective_config(defaults, profiles):\n    config = deepcopy(defaults)\n    for patch in profiles:\n        config = overlay(config, patch)\n    return config\n",
+      "config_merge.py": "from copy import deepcopy\n\n\ndef overlay(base, patch):\n    out = deepcopy(base)\n    for key, value in patch.items():\n        if value is None:\n            out.pop(key, None)\n        elif isinstance(value, dict):\n            prior = out.get(key)\n            out[key] = overlay(prior if isinstance(prior, dict) else {}, value)\n        else:\n            out[key] = value\n    return out\n"
+    },
+    "extra": "from effective_config import effective_config\n\n\ndef test_extra_1():\n    patch = {'x': [5]}\n    effective_config({}, [patch])['x'].clear()\n    assert patch == {'x':[5]}\n"
+  },
+  "repair-invoice-total": {
+    "correct": {
+      "invoice_total.py": "from taxes import tax_cents\n\n\ndef invoice_total(lines):\n    groups = {}\n    for value, rate in lines:\n        groups[rate] = groups.get(rate, 0) + value\n    net = sum(groups.values())\n    tax = sum(tax_cents(value, rate) for rate, value in groups.items())\n    return net, tax, net + tax\n",
+      "taxes.py": "def tax_cents(net, rate):\n    product = net * rate\n    return (-1 if product < 0 else 1) * ((abs(product) + 5000) // 10000)\n"
+    },
+    "incomplete": {
+      "invoice_total.py": "from taxes import tax_cents\n\n\ndef invoice_total(lines):\n    groups = {}\n    for value, rate in lines:\n        groups[rate] = groups.get(rate, 0) + value\n    net = sum(groups.values())\n    tax = sum(tax_cents(value, rate) for value, rate in lines)\n    return net, tax, net + tax\n",
+      "taxes.py": "def tax_cents(net, rate):\n    product = net * rate\n    return (-1 if product < 0 else 1) * ((abs(product) + 5000) // 10000)\n"
+    },
+    "extra": "from invoice_total import invoice_total\n\n\ndef test_extra_1():\n    assert invoice_total([(1,5000),(1,5000)])[1] == 1\n"
+  },
+  "repair-expand-flags": {
+    "correct": {
+      "expand_flags.py": "from flag_rules import enabled\n\n\ndef expand_flags(names, flags, requires):\n    return [k for k in dict.fromkeys(names) if enabled(k, flags, requires)]\n",
+      "flag_rules.py": "def enabled(name, flags, requires):\n    path, cache = set(), {}\n\n    def visit(k):\n        if k in path or not flags.get(k):\n            return False\n        if k not in cache:\n            path.add(k)\n            cache[k] = all(visit(p) for p in requires.get(k, []))\n            path.remove(k)\n        return cache[k]\n    return visit(name)\n"
+    },
+    "incomplete": {
+      "expand_flags.py": "from flag_rules import enabled\n\n\ndef expand_flags(names, flags, requires):\n    return [k for k in dict.fromkeys(names) if enabled(k, flags, requires)]\n",
+      "flag_rules.py": "def enabled(name, flags, requires):\n    path, cache = set(), {}\n\n    def visit(k):\n        if k in path:\n            return True\n        if not flags.get(k):\n            return False\n        if k not in cache:\n            path.add(k)\n            cache[k] = all(visit(p) for p in requires.get(k, []))\n            path.remove(k)\n        return cache[k]\n    return visit(name)\n"
+    },
+    "extra": "from expand_flags import expand_flags\n\n\ndef test_extra_1():\n    assert expand_flags(['x'], {'x':True}, {'x':['x']}) == []\n"
+  },
+  "repair-tool-results": {
+    "correct": {
+      "tool_results.py": "def tool_results(ids, replies):\n    complete = {}\n    for key, state, value in replies:\n        if state in ('ok', 'error'):\n            complete.setdefault(key, (state, value))\n    return [(k, *complete.get(k, ('missing', None))) for k in ids]\n"
+    },
+    "incomplete": {
+      "tool_results.py": "def tool_results(ids, replies):\n    complete = {}\n    for key, state, value in replies:\n        if state in ('ok', 'error'):\n            complete[key] = state, value\n    return [(k, *complete.get(k, ('missing', None))) for k in ids]\n"
+    },
+    "extra": "from tool_results import tool_results\n\n\ndef test_extra_1():\n    assert tool_results(['k'], [('k','ok',0),('k','error','x')]) == [('k','ok',0)]\n"
+  },
+  "repair-pack-sources": {
+    "correct": {
+      "pack_sources.py": "def pack_sources(hits, budget, per_doc):\n    seen, used = set(), {}\n    text, keys = '', []\n    for doc, num, fragment in hits:\n        key = (doc, num)\n        part = fragment.strip()\n        if not part or key in seen:\n            continue\n        seen.add(key)\n        if used.get(doc, 0) >= per_doc:\n            continue\n        line = f'[{len(keys)+1}] {part}'\n        trial = text + ('\\n' if keys else '') + line\n        if len(trial) > budget:\n            continue\n        text = trial\n        keys.append(key)\n        used[doc] = used.get(doc, 0) + 1\n    return text, keys\n"
+    },
+    "incomplete": {
+      "pack_sources.py": "def pack_sources(hits, budget, per_doc):\n    seen, used = set(), {}\n    text, keys = '', []\n    for doc, num, fragment in hits:\n        key = (doc, num)\n        part = fragment.strip()\n        if not part or key in seen:\n            continue\n        seen.add(key)\n        if used.get(doc, 0) >= per_doc:\n            continue\n        line = f'[{len(keys)+1}] {part}'\n        trial = text + ('\\n' if keys else '') + line\n        if len(trial) > budget:\n            break\n        text = trial\n        keys.append(key)\n        used[doc] = used.get(doc, 0) + 1\n    return text, keys\n"
+    },
+    "extra": "from pack_sources import pack_sources\n\n\ndef test_extra_1():\n    assert pack_sources([('a',0,'abc'),('b',0,'b')],5,1)[1] == [('b',0)]\n"
+  },
+  "repair-coalesce-calls": {
+    "correct": {
+      "coalesce_calls.py": "import json\n\n\ndef coalesce_calls(calls):\n    active = {}\n    execution = []\n    for key, tool, params, readonly in calls:\n        if not readonly:\n            active.clear()\n            execution.append(key)\n        else:\n            token = tool, json.dumps(params, sort_keys=True)\n            execution.append(active.setdefault(token, key))\n    return execution\n"
+    },
+    "incomplete": {
+      "coalesce_calls.py": "import json\n\n\ndef coalesce_calls(calls):\n    active = {}\n    execution = []\n    for key, tool, params, readonly in calls:\n        if not readonly:\n            execution.append(key)\n        else:\n            token = tool, json.dumps(params, sort_keys=True)\n            execution.append(active.setdefault(token, key))\n    return execution\n"
+    },
+    "extra": "from coalesce_calls import coalesce_calls\n\n\ndef test_extra_1():\n    assert coalesce_calls([(1,'a',{},True),(2,'b',{},False),(3,'a',{},True)])[-1] == 3\n"
+  },
+  "repair-resolve-memory": {
+    "correct": {
+      "resolve_memory.py": "def resolve_memory(records, project, now):\n    latest = {}\n    for scope, key, value, t, end in records:\n        slot = scope, key\n        if scope in ('*', project) and t <= now:\n            if slot not in latest or latest[slot][0] <= t:\n                latest[slot] = t, value, end\n    visible = {}\n    for scope in ('*', project):\n        for (owner, key), (_, value, end) in latest.items():\n            if owner == scope and (end is None or now < end):\n                if value is None:\n                    visible.pop(key, None)\n                else:\n                    visible[key] = value\n    return visible\n"
+    },
+    "incomplete": {
+      "resolve_memory.py": "def resolve_memory(records, project, now):\n    latest = {}\n    for scope, key, value, t, end in records:\n        slot = scope, key\n        if scope in ('*', project) and t <= now:\n            if slot not in latest or latest[slot][0] <= t:\n                latest[slot] = t, value, end\n    visible = {}\n    for scope in ('*', project):\n        for (owner, key), (_, value, end) in latest.items():\n            if owner == scope and (end is None or now <= end):\n                if value is None:\n                    visible.pop(key, None)\n                else:\n                    visible[key] = value\n    return visible\n"
+    },
+    "extra": "from resolve_memory import resolve_memory\n\n\ndef test_extra_1():\n    assert resolve_memory([('p','x','old',2,4)],'p',4) == {}\n"
+  },
+  "repair-aggregate-usage": {
+    "correct": {
+      "aggregate_usage.py": "def aggregate_usage(events):\n    last = {}\n    for req, seq, values in events:\n        for field in ('input','output'):\n            key = req, field\n            if field in values and (key not in last or seq >= last[key][0]):\n                last[key] = seq, values[field]\n    return tuple(sum(v for (_, k), (_, v) in last.items() if k == f)\n                 for f in ('input', 'output'))\n"
+    },
+    "incomplete": {
+      "aggregate_usage.py": "def aggregate_usage(events):\n    last = {}\n    for req, seq, values in events:\n        for field in ('input','output'):\n            key = req, field\n            if field in values and (key not in last or seq > last[key][0]):\n                last[key] = seq, values[field]\n    return tuple(sum(v for (_, k), (_, v) in last.items() if k == f)\n                 for f in ('input', 'output'))\n"
+    },
+    "extra": "from aggregate_usage import aggregate_usage\n\n\ndef test_extra_1():\n    assert aggregate_usage([('x',3,{'input':1}),('x',3,{'input':2})]) == (2,0)\n"
+  }
+}

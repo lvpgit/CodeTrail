@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "扩展 cohort_activity(events, span)。events 是乱序 (用户, YYYY-MM) 列表。按用户最早月份归入同期群。返回月份升序的 (首次月份, 计数列表) 列表，计数列表长 span，依次为当月、第 1 个后续月等各月活跃的该群不同用户数，空月补零。允许跨年。span 为 0 仍保留群。保留函数签名，不修改输入，用 pytest 确保所有测试通过。",
+  "files": {
+    "cohort_activity.py": "def cohort_activity(events, span):\n    return [(month, [1]) for user, month in events]\n",
+    "test_public.py": "from cohort_activity import cohort_activity\n\n\ndef test_public_1():\n    assert cohort_activity([('a','2024-02')], 1) == [('2024-02',[1])]\n"
+  },
+  "editable": [
+    "cohort_activity.py"
+  ],
+  "hidden": "from cohort_activity import cohort_activity\n\n\ndef test_acceptance_1():\n    rows = [('a','2025-01'),('b','2024-12'),('a','2024-12'),('b','2024-12'),('c','2024-03'),('b','2025-03')]\n    assert cohort_activity(rows, 3) == [('2024-03',[1,0,0]), ('2024-12',[2,1,0])]\n\n\ndef test_acceptance_2():\n    assert cohort_activity([('a','2026-01')], 0) == [('2026-01',[])]\n    assert cohort_activity([], 5) == []\n"
+}

@@ -1,0 +1,10 @@
+{
+  "kind": "answer",
+  "prompt": "找到定义 handle_payment 函数的文件。只返回使用 / 分隔的相对路径，不含行号。",
+  "files": {
+    "main.py": "from services.billing import handle_payment\n",
+    "services/billing.py": "def handle_payment(order):\n    return order.id\n",
+    "services/orders.py": "def place_order():\n    pass\n"
+  },
+  "expected": "services/billing.py"
+}

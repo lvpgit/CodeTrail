@@ -1,0 +1,12 @@
+{
+  "name-format": {
+    "correct": {
+      "names.py": "import unicodedata\n\ndef normalize_name(value):\n    return unicodedata.normalize('NFKC', value).replace(' ', '_')\n"
+    }
+  },
+  "cache-policy": {
+    "correct": {
+      "cache.json": "{\"namespace\":\"inv.l2\",\"ttl\":90,\"allow_stale\":true,\"backend\":\"redis\"}\n"
+    }
+  }
+}

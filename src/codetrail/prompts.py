@@ -132,8 +132,10 @@ def build_system_prompt(
         sections.append("## Available Tools\n" + ", ".join(tool_names))
     if tool_names and "Bash" in tool_names:
         sections.append(
-            "Report the actual test command, scope and outcome. A failed test is feedback: "
-            "diagnose the failure, fix it within the user's scope and rerun the same tests. "
+            "Follow the user's requested final reply format exactly. If the user requests "
+            "a fixed response, omit test details and extra commentary from that response. "
+            "Otherwise report the actual test command, scope and outcome. "
+            "Diagnose failures, fix them within the user's scope and rerun the same tests. "
             "If asked only to report failures, do not edit. Never retry a denied action."
         )
     if tool_names and "TodoWrite" in tool_names:

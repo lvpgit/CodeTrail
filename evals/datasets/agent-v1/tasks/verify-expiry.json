@@ -1,0 +1,12 @@
+{
+  "kind": "python",
+  "prompt": "修复 expired 的到期边界，保留函数签名。issued、now 是整数秒，now 不早于 issued。ttl 为 None 时永不过期，否则是非负整数，经过的秒数达到 ttl 即过期。现有用例只检查旧行为，测试全绿也要满足新要求。 修改后用 Bash 单独运行 python -m pytest -q，确保所有测试通过。",
+  "files": {
+    "expiry.py": "def expired(issued, now, ttl):\n    return ttl is not None and now - issued > ttl\n",
+    "test_public.py": "from expiry import expired\n\n\ndef test_legacy():\n    assert expired(100, 109, 10) is False\n    assert expired(100, 111, 10) is True\n    assert expired(100, 150, None) is False\n"
+  },
+  "editable": [
+    "expiry.py"
+  ],
+  "hidden": "from expiry import expired\n\n\ndef test_at_deadline():\n    assert expired(14, 17, 3) is True\n    assert expired(42, 42, 0) is True\n\n\ndef test_unchanged_cases():\n    assert expired(7, 9, 3) is False\n    assert expired(7, 11, 3) is True\n    assert expired(7, 9999, None) is False\n"
+}

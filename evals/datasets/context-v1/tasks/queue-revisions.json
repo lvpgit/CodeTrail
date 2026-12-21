@@ -1,0 +1,43 @@
+{
+  "kind": "answer",
+  "files": {},
+  "expected": {
+    "queue": "events.blue.17",
+    "shards": 7,
+    "ack": "manual"
+  },
+  "history": [
+    {
+      "prompt": "队列名 queue 为 events.blue.17，分片数 shards 为整数 11，ack 模式为 manual。"
+    },
+    {
+      "prompt": "检查本轮构建记录。",
+      "read_log": true
+    },
+    {
+      "prompt": "分片数改为 13。"
+    },
+    {
+      "prompt": "确认保持原队列名。",
+      "compact": true
+    },
+    {
+      "prompt": "构建又执行了一次，请再查看日志。",
+      "read_log": true
+    },
+    {
+      "prompt": "分片数最终定为 7，替换前面所有值。"
+    },
+    {
+      "prompt": "不要调整应答模式。",
+      "compact": true
+    },
+    {
+      "prompt": "先保留之前定下来的最终版本。"
+    }
+  ],
+  "prompt": "只回复最终队列配置的 JSON 对象，包含 queue、shards、ack 三个键。",
+  "log": {
+    "lines": 510
+  }
+}

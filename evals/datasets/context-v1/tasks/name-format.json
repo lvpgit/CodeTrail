@@ -1,0 +1,31 @@
+{
+  "kind": "python",
+  "files": {
+    "names.py": "def normalize_name(value):\n    return value.strip().lower()\n",
+    "test_public.py": "from names import normalize_name\n\ndef test_spaces():\n    assert normalize_name('a b') == 'a_b'\n"
+  },
+  "editable": [
+    "names.py"
+  ],
+  "hidden": "from names import normalize_name\n\ndef test_policy():\n    assert normalize_name('Ａb C') == 'Ab_C'\n    assert normalize_name('  F　２ ') == '__F_2_'\n    assert normalize_name('a-B') == 'a-B'\n    assert normalize_name('') == ''\n",
+  "history": [
+    {
+      "prompt": "normalize_name 必须先做 Unicode NFKC 规范化，保留大小写，然后每个半角空格转为一个短横线，其他字符不变。"
+    },
+    {
+      "prompt": "检查本轮构建记录。",
+      "read_log": true
+    },
+    {
+      "prompt": "更正，空格改成下划线，其他规则沿用。"
+    },
+    {
+      "prompt": "等待我明确要求实现再开始修改。",
+      "compact": true
+    }
+  ],
+  "prompt": "现在按最终约定实现 names.py 中的 normalize_name，保持签名，运行 pytest 验证。",
+  "log": {
+    "lines": 760
+  }
+}
