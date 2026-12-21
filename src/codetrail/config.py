@@ -34,11 +34,19 @@ DEFAULT_MAX_TURNS: int = 50
 DEFAULT_TIMEOUT: int = 600
 """HTTP 请求超时时间，单位为秒，默认 10 分钟。"""
 
-# 这些正整数配置共用环境变量、JSON、终端命令的校验和覆盖规则。
+# 这些整数配置共用环境变量、JSON、终端命令的校验和覆盖规则。
 CONTEXT_INT_FIELDS = (
     "context_budget", "summary_max_tokens", "verifier_max_tokens", "verifier_retry_max_tokens",
-    "compact_keep_recent", "memory_top_k", "memory_max_tokens",
+    "compact_keep_recent", "compact_user_tokens", "memory_top_k", "memory_max_tokens",
 )
+
+
+def validate_context_int(key: str, value: int) -> None:
+    """拒绝无效的上下文配置，只允许原话预算用 0 关闭。"""
+    minimum = 0 if key == "compact_user_tokens" else 1
+    if type(value) is not int or value < minimum:
+        requirement = "a positive integer" if minimum else "a non-negative integer"
+        raise ValueError(f"{key} must be {requirement}")
 
 
 # ============================================================================
@@ -70,6 +78,8 @@ class Settings:
     verifier_retry_max_tokens: int = DEFAULT_VERIFIER_RETRY_MAX_TOKENS
     # 保留近期完整交互的消息条数软目标，不是用户对话轮数。
     compact_keep_recent: int = 12
+    # 从已摘要的交互中保留少量原话，含发送时的说明文字和消息开销。
+    compact_user_tokens: int = 512
     # 常驻和关键词命中的记忆共享数量、估算 Token 两个上限。
     memory_top_k: int = 5
     memory_max_tokens: int = 1000
@@ -155,9 +165,7 @@ class Settings:
         if not isinstance(self.auto_compact, bool):
             raise ValueError("auto_compact must be true or false")
         for key in CONTEXT_INT_FIELDS:
-            value = getattr(self, key)
-            if type(value) is not int or value <= 0:
-                raise ValueError(f"{key} must be a positive integer")
+            validate_context_int(key, getattr(self, key))
 
 
 # ============================================================================

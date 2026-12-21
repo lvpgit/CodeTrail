@@ -13,11 +13,15 @@ from codetrail.compaction import (
     SUMMARY_PROMPT,
     ContextBudgetError,
     estimate_context,
+    older_user_inputs,
+    quote_message,
+    select_user_quotes,
     summary_messages,
     with_summary,
 )
 from codetrail.history import compact_messages, validate_history
 from codetrail.prompts import tools_to_api_schema
+from codetrail.session_store import SessionStore
 from codetrail.tools import ToolResult
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 from tests.unit.test_history_compaction import text_reply, tool_call, tool_results
@@ -35,6 +39,74 @@ def agent(settings, mock_registry, monkeypatch):
     ]
     instance.client = MockAPIClient([make_text_response("Tasks completed; tests not run.")])
     return instance
+
+
+def test_quotes_keep_complete_recent_inputs_within_budget():
+    """确认原话按最新一次出现去重，长输入整条跳过，消息包装也计入预算。"""
+    first, last = 'A"\n甲', "B\\乙"
+    selected, cost = select_user_quotes([first, last], 512)
+    assert selected == [first, last]
+    candidates = [last, "很早" * 50, first, "太长" * 800, last]
+    assert select_user_quotes(candidates, cost) == (selected, cost)
+    assert select_user_quotes(candidates, cost - 1)[0] == [last]
+    assert select_user_quotes(candidates, 0) == ([], 0)
+    base = [make_user_message("继续")]
+    actual = estimate_context([quote_message(selected), *base], "", [], 0)
+    assert actual - estimate_context(base, "", [], 0) <= cost
+    assert older_user_inputs([make_user_message("/skill old\n\n旧版附加指南")], {}) == []
+
+
+async def test_quotes_survive_repeated_summary_and_skill_restart(agent, tmp_path):
+    """跨两次摘要和一次重启，验证只有用户输入进入原话，旧指令不会反复写回历史。"""
+    agent.messages = [
+        make_user_message("保持大小写"), tool_call("a"), tool_results("a"), text_reply("x" * 1800),
+    ]
+    raw = "/skill review 检查命名"
+    agent.client = MockAPIClient([make_text_response(value) for value in (
+        "已读", "简短摘要", "记下了", "继续", "新摘要",
+    )])
+    await agent.run(raw + "\n\n指南" + "x" * 1600, memory_query=raw)
+    assert await agent.summarize_history(2)
+    assert agent.user_quotes == ["保持大小写"]
+    store = SessionStore(tmp_path / "sessions.db")
+    store.save("test", agent.export_state(), tmp_path, "mock")
+    agent.clear_history()
+    assert not agent.user_quotes and not agent.export_state().original_inputs
+    agent.restore_state(store.load("test", tmp_path).state)
+    assert agent.export_state().original_inputs == {"0": raw}
+    await agent.run("保持大小写")
+    await agent.run("改用下划线")
+    assert await agent.summarize_history(2)
+    assert agent.user_quotes == [raw, "保持大小写"]
+    assert not agent.export_state().original_inputs
+    assert agent.messages[0]["content"] == "改用下划线"
+    assert len(agent.messages) == 2
+    assert agent.client.call_count == 5
+
+
+async def test_quote_budget_yields_to_current_input_without_resummarizing(agent):
+    """总预算收紧或关闭原话时，保留完整当前请求，不再调用模型或改写快照。"""
+    agent.messages = [make_user_message("现在改用下划线")]
+    agent.context_summary = "旧任务"
+    agent.user_quotes = ["用短横线"]
+    system, request = await agent._prepare_context("system", [])
+    assert request == [quote_message(agent.user_quotes), *agent.messages]
+    agent.settings.context_budget = estimate_context(agent.messages, system, [], 1024)
+    assert (await agent._prepare_context("system", []))[1] == agent.messages
+    agent.settings.context_budget = 32000
+    agent.settings.compact_user_tokens = 0
+    assert (await agent._prepare_context("system", []))[1] == agent.messages
+    assert agent.user_quotes == ["用短横线"] and agent.client.call_count == 0
+
+
+async def test_quote_overhead_cannot_cancel_summary_savings(agent):
+    """若加回原话会比压缩前更大，只保留摘要和近期消息。"""
+    agent.messages = [
+        make_user_message("保留签名"), text_reply("x" * 240), make_user_message("继续"),
+    ]
+    assert await agent.summarize_history(1, system="system", tools=[])
+    assert agent.context_summary and agent.messages == [make_user_message("继续")]
+    assert not agent.user_quotes
 
 
 async def test_manual_merges_previous_summary_and_preserves_recent_tool_chain(agent):
@@ -103,7 +175,9 @@ async def test_explicit_retention_overrides_config(agent):
     "empty", "truncated", "tool", "long", "exception", "cancel", "no_done",
 ])
 async def test_failed_summary_does_not_mutate_context(agent, kind):
+    """摘要异常时保留上次的原话、摘要和待处理消息。"""
     agent.context_summary = "old notes"
+    agent.user_quotes = ["keep this"]
     original = deepcopy(agent.messages)
     if kind in ("exception", "cancel", "no_done"):
         async def broken(**kwargs):
@@ -131,6 +205,7 @@ async def test_failed_summary_does_not_mutate_context(agent, kind):
         await agent.summarize_history()
     assert agent.messages == original
     assert agent.context_summary == "old notes"
+    assert agent.user_quotes == ["keep this"]
     agent._execute_tools.assert_not_called()
 
 
@@ -223,6 +298,7 @@ async def test_auto_rechecks_after_tool_result_without_splitting_current_task(ag
 
 @pytest.mark.parametrize("keep", [4, 12])
 async def test_auto_moves_whole_interactions_into_summary_when_retention_is_too_large(agent, keep):
+    """确认自动摘要移走完整交互，仅在主请求前附上被移走的用户原话。"""
     # 4 条的保留目标会留下一个很长的旧问答，12 条则原本没有可压缩的消息。
     agent.settings.compact_keep_recent = keep
     agent.settings.context_budget = 2000
@@ -233,7 +309,8 @@ async def test_auto_moves_whole_interactions_into_summary_when_retention_is_too_
     ]
     original = deepcopy(agent.messages)
     system, request = await agent._prepare_context("system", [])
-    assert agent.messages == request == original[-1:]
+    assert agent.messages == original[-1:]
+    assert request == [quote_message(["first", "older"]), *agent.messages]
     source = json.loads(agent.client.requests[0]["messages"][0]["content"])
     assert source["older_messages"] == original[:-1]
     assert estimate_context(request, system, [], 1024) <= 2000

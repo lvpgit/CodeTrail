@@ -3,20 +3,21 @@
 from collections import defaultdict
 
 from evals.metrics import LIVE_CONTEXT_UNIT
+from evals.runner import QUOTE_VARIANTS
 
 
 def context_pairs(rows: list[dict]) -> dict:
-    """逐题配对完整历史和固定轮次压缩，排除未交付或用量不完整的尝试。"""
+    """按题目和重复编号配对基线与改进组，排除未交付或用量不完整的尝试。"""
     by_trial = defaultdict(dict)
     for row in rows:
         by_trial[row["code"], row["repeat"]][row["variant"]] = row
     result = {}
-    for variant in ("trim", "summary"):
+    for reference, variant in (("intact", "trim"), ("intact", "summary"), *QUOTE_VARIANTS.items()):
         matched = excluded = baseline = other = 0
         for group in by_trial.values():
-            if variant not in group or "intact" not in group:
+            if variant not in group or reference not in group:
                 continue
-            left, right = group["intact"], group[variant]
+            left, right = group[reference], group[variant]
             if any(r["status"] != "passed" or r["context"]["total"] is None for r in (left, right)):
                 excluded += 1
                 continue
@@ -25,10 +26,62 @@ def context_pairs(rows: list[dict]) -> dict:
             matched += 1
         if matched + excluded:
             result[variant] = {
-                "matched": matched, "excluded": excluded, "intact": baseline, "strategy": other,
+                "matched": matched, "excluded": excluded, "reference": reference,
+                reference: baseline, "strategy": other,
                 "saving": 1 - other / baseline if baseline else None,
             }
     return result
+
+
+def json_description(issues: dict) -> str:
+    """将 JSON 检查结果翻译成可以直接定位到题目字段的说明。"""
+    if "format" in issues:
+        return {
+            "missing_file": "缺少目标文件", "invalid_json": "JSON 无法解析",
+            "not_object": "JSON 顶层不是对象",
+        }[issues["format"]]
+    labels = {"missing": "缺失", "wrong_type": "类型错误", "wrong_value": "值错误"}
+    errors = [f"{key} {labels[code]}" for key, code in issues.get("fields", {}).items()]
+    if "extra_count" in issues:
+        errors.append(f"多出 {issues['extra_count']} 个字段")
+    return "，".join(errors) or "通过"
+
+
+def failure_table(rows: list[dict]) -> list[str]:
+    """分开显示中间确认、最终功能和其他失败项，让读者看出答对却未完整交付的原因。"""
+    failed = [r for r in rows if r["status"] != "passed"]
+    if not failed:
+        return []
+    labels = {"empty": "空回复", "ok_with_text": "OK 附带其他内容", "other": "其他回复"}
+    lines = [
+        "", "### 失败定位", "",
+        "中间轮须只回复 OK。最终功能单独检查答案、目标文件或测试，未验收表示没有结果。"
+        "同一次会话可以有多个问题。", "",
+        "| 题号 | 组别 | 次数 | 未通过的中间确认 | 最终功能 | JSON 检查 | 其他失败项或停止原因 |",
+        "|---|---|---:|---|---|---|---|",
+    ]
+    for row in failed:
+        # 中断时可能还没执行最终判分，直接按已结束的轮次展示确认结果。
+        acks = [
+            f"第 {e['turn']} 轮 {labels.get(e.get('ack_kind'), '未精确匹配')}"
+            for e in row["trace"] if e.get("ack") is False
+        ]
+        outcome = {True: "通过", False: "失败", None: "未验收"}[row["functional_passed"]]
+        issues = row.get("context", {}).get("json_issues")
+        detail = json_description(issues) if issues is not None else "—"
+        if issues is None and any(k.startswith("field_") for k in row["checks"]):
+            detail = "通过" if row["functional_passed"] else "旧记录，无法确定原因"
+        other = [
+            key for key, passed in row["checks"].items()
+            if not passed and key not in ("answer", "file")
+            and not key.startswith(("ack_", "field_"))
+        ]
+        reason = "，".join(other) if row["checks"].get("end_turn") else row["reason"]
+        lines.append(
+            f"| {row['code']} | {row['variant']} | {row['repeat']} | {'，'.join(acks) or '—'} | "
+            f"{outcome} | {detail} | {reason or '—'} |"
+        )
+    return lines
 
 
 def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
@@ -53,26 +106,34 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
         "**仅供离线校准。** 回复、摘要和交付物由脚本提供，估算只计请求输入。"
         "不能据此判断真实模型是否记住了要求或实际节省了多少费用。", "",
     ]
+    if meta.get("compact_user_tokens"):
+        lines += [
+            f"带 -quotes 的组允许保留最多 {meta['compact_user_tokens']} 个估算 Token 的用户原话。"
+            "对照组关闭原话。没有触发摘要时，两组走相同流程。", "",
+        ]
     if not live and any(r["variant"] == "intact" and r["track"] in ("overflow", "preview")
                         for r in rows):
         lines += ["压力题中 intact 触发 context_budget 是预设反例，仍按未交付显示。", ""]
     if pairs:
         lines += [
-            "### 固定轮次的同题用量对照", "",
+            "### 同题用量对照", "",
             f"按题号与重复编号匹配，仅统计两边均完整交付且用量已知的整段会话。单位为{unit}。", "",
-            "| 对照 | 有效对数 | 排除对数 | 完整历史 | 策略组 | 合计减少比例 |",
+            "| 对照 | 有效对数 | 排除对数 | 基线组 | 策略组 | 合计减少比例 |",
             "|---|---:|---:|---:|---:|---:|",
         ]
         for name, data in pairs.items():
+            reference = data["reference"]
             rate = "—" if data["saving"] is None else f"{data['saving']:.1%}"
             lines.append(
-                f"| intact → {name} | {data['matched']} | {data['excluded']} | "
-                f"{data['intact']:,} | {data['strategy']:,} | {rate} |"
+                f"| {reference} → {name} | {data['matched']} | {data['excluded']} | "
+                f"{data[reference]:,} | {data['strategy']:,} | {rate} |"
             )
+    lines += failure_table(rows)
     lines += [
         "", "### 每次会话的压缩与验收", "",
         f"累计值从第一轮起算，每个数对应一次用户输入结束时的{unit}。"
-        "摘要列为成功替换次数，预览包括主请求和摘要材料。字段只统计已交卷的 JSON 题。", "",
+        "摘要列为成功替换次数，预览包括主请求和摘要材料。"
+        "只对成功解析的 JSON 对象展示字段得分。", "",
         "| 题号 | 组别 | 次数 | 结果 | 正确字段 | 裁剪 | 摘要 | 预览 | Read | 逐轮累计用量 |",
         "|---|---|---:|---|---:|---:|---:|---:|---:|---|",
     ]
@@ -81,12 +142,16 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
         if not ctx:
             continue
         fields = [v for k, v in r["checks"].items() if k.startswith("field_")]
-        score = f"{sum(fields)}/{len(fields)}" if fields else "—"
+        # 旧记录只有字段布尔值，全错也可能是整份 JSON 没能解析。
+        issues = ctx.get("json_issues")
+        parsed = "format" not in issues if issues is not None else any(fields)
+        score = f"{sum(fields)}/{len(fields)}" if fields and parsed else "—"
+        result = {"passed": "通过", "failed": "未通过", "error": "异常"}[r["status"]]
         cumulative = " → ".join(
             str(t["cumulative"]) if t["cumulative"] is not None else "—" for t in ctx["turns"]
         )
         lines.append(
-            f"| {r['code']} | {r['variant']} | {r['repeat']} | {r['reason'] or '通过'} | "
+            f"| {r['code']} | {r['variant']} | {r['repeat']} | {result} | "
             f"{score} | {ctx['trims']} | {ctx['summaries']} | {ctx['previews']} | "
             f"{ctx['reads']} | {cumulative} |"
         )

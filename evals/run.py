@@ -18,7 +18,7 @@ from evals.datasets import MANIFESTS, Case, select_cases
 from evals.failures import FailureCase
 from evals.replay import EXPECTED_FAILURES, load_replay_files
 from evals.report import write_report
-from evals.runner import CONTEXT_VARIANTS, VARIANTS, run_trial
+from evals.runner import CONTEXT_VARIANTS, QUOTE_VARIANTS, VARIANTS, run_trial
 
 HERE = Path(__file__).parent
 
@@ -43,6 +43,9 @@ def parser_for() -> argparse.ArgumentParser:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--variant", choices=VARIANTS + CONTEXT_VARIANTS, help="只跑指定实验组")
     group.add_argument("--compare", action="store_true", help="默认题库跑三组，专项题库按清单配对")
+    group.add_argument(
+        "--compare-quotes", action="store_true", help="同题对照摘要后是否保留用户原话",
+    )
     group.add_argument(
         "--compare-verification", action="store_true", help="只选 Python 题，对比 full 和 enhanced",
     )
@@ -150,8 +153,12 @@ async def run_suite(args: argparse.Namespace, settings: Settings, cases: list[Ca
     if args.dataset:
         meta["manifest_sha256"] = hashlib.sha256(MANIFESTS[args.dataset].read_bytes()).hexdigest()
     if cases[0].task.history:
-        meta.update(compact_keep_recent=settings.compact_keep_recent,
-                    summary_max_tokens=settings.summary_max_tokens)
+        with_quotes = any(v in QUOTE_VARIANTS.values() for v in meta["variants"])
+        meta.update(
+            compact_keep_recent=settings.compact_keep_recent,
+            summary_max_tokens=settings.summary_max_tokens,
+            compact_user_tokens=settings.compact_user_tokens if with_quotes else 0,
+        )
     if args.dataset or args.compare_verification:
         meta["pairs"] = {c.code: c.variants for c in cases}
     total = sum(len(c.variants) for c in cases) * args.repeat
@@ -259,6 +266,9 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("代码题需要当前 Python 环境提供 pytest")
     try:
         settings = load_settings(args)
+        with_quotes = args.compare_quotes or args.variant in QUOTE_VARIANTS.values()
+        if with_quotes and not settings.compact_user_tokens:
+            raise ValueError("原话实验组需要 compact_user_tokens 大于 0")
     except ValueError as exc:
         parser.error(str(exc))
     return asyncio.run(run_suite(args, settings, selected))

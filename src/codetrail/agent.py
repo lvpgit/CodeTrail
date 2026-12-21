@@ -25,6 +25,9 @@ from codetrail.compaction import (
     ContextBudgetError,
     estimate_context,
     fit_tool_results,
+    older_user_inputs,
+    quote_message,
+    select_user_quotes,
     summary_messages,
     with_summary,
 )
@@ -191,6 +194,8 @@ class Agent:
         self.client = client if client is not None else APIClient(settings)
         self.messages: list[dict[str, Any]] = []
         self.context_summary = ""
+        self.user_quotes: list[str] = []
+        self._original_inputs: dict[str, str] = {}
         self._turn_count: int = 0
 
         # ---- 向子 Agent 工具注入父上下文 ----
@@ -281,16 +286,18 @@ class Agent:
         """处理一条用户输入。反复请求模型、执行工具并回传结果，最后返回给用户的答复。
 
         user_input 是发给模型的任务。使用 Skill 时，memory_query 保留用户原话，
-        用来检索记忆和判断用户是否要求测试通过，避免技能指南里的示例触发验证。
+        用来检索记忆、判断验证要求和保留原话，避免把指南里的示例当成用户要求。
 
         若本次任务必须通过测试，模型提前给出答案时，程序最多提醒它补验一次。
         停止时仍未通过验证，就返回程序根据实际结果生成的说明。
         会话保存由调用方负责。API 或预算异常会向外抛出，已写入的文件会保留。
         """
+        query = user_input if memory_query is None else memory_query
+        if query != user_input:
+            self._original_inputs[str(len(self.messages))] = query
         self.messages.append(make_user_message(user_input))
 
         # 第 1 步，先确定本轮的验证模式，再生成模型可见的工具清单。
-        query = user_input if memory_query is None else memory_query
         check = self.verification
         required = self.enforce_verification and (
             self.require_extra_tests or requires_pytest(query, self.settings.working_dir)
@@ -772,14 +779,16 @@ class Agent:
     # ------------------------------------------------------------------
 
     def clear_history(self) -> None:
-        """清空内存中的消息、摘要和计划。保留用量统计。"""
+        """清空内存中的消息、摘要、原话和计划，保留用量统计。"""
         self.messages.clear()
         self.context_summary = ""
+        self.user_quotes.clear()
+        self._original_inputs.clear()
         self.plan.todos.clear()
         self._turn_count = 0
 
     def export_state(self) -> SessionState:
-        """把当前消息、摘要、计划、累计轮数和用量转换成 SessionState 快照。
+        """把当前消息、摘要、原话、计划、累计轮数和用量转换成会话快照。
 
         先校验数据，再返回独立副本；不修改当前 Agent，也不直接写数据库。
         UI 保存会话前调用它，再把返回值交给 SessionStore.save()。
@@ -790,11 +799,13 @@ class Agent:
             "turn_count": self._turn_count,
             "usage": {key: getattr(self.client.usage, key) for key in USAGE_KEYS},
             "context_summary": self.context_summary,
+            "user_quotes": self.user_quotes,
+            "original_inputs": self._original_inputs,
             "todos": self.plan.todos,
         })
 
     def restore_state(self, state: SessionState) -> None:
-        """用传入快照替换 Agent 的消息、摘要、计划、累计轮数和用量。
+        """用快照恢复消息、摘要、原话、计划、累计轮数和用量。
 
         先校验并复制 state，全部通过后才修改内存；校验失败时原状态不变。
         启动恢复、切换或清空会话时使用。客户端和工具继续使用现有实例，
@@ -806,12 +817,30 @@ class Agent:
         self._turn_count = checked.turn_count
         self.client.usage = usage
         self.context_summary = checked.context_summary
+        self.user_quotes = checked.user_quotes
+        self._original_inputs = checked.original_inputs
         self.plan.todos = checked.todos
+
+    def _retain_messages(self, retained: list[dict]) -> None:
+        """移除历史前缀后，把仍保留的 Skill 等原始输入移到对应的新下标。"""
+        removed = len(self.messages) - len(retained)
+        self._original_inputs = {
+            str(int(index) - removed): text for index, text in self._original_inputs.items()
+            if int(index) >= removed
+        }
+        self.messages = retained
+
+    def _with_user_quotes(self, messages: list[dict], remaining: int) -> list[dict]:
+        """按本次请求的剩余空间附上历史原话，不把参考消息写回对话。"""
+        quotes, _ = select_user_quotes(
+            self.user_quotes, min(self.settings.compact_user_tokens, remaining),
+        )
+        return [quote_message(quotes), *messages] if quotes else messages
 
     async def _prepare_context(
         self, system: str, tools: list[dict],
     ) -> tuple[str, list[dict[str, Any]]]:
-        """为下一次主请求准备系统提示词和消息，必要时摘要旧交互或预览工具输出。"""
+        """先为主请求放入摘要、近期消息和当前任务，再用剩余预算附上用户原话。"""
         self.settings.validate_context_settings()
         # 同一次用户输入内计划也会改变。每轮从基础提示词重新拼接并计入预算。
         system += self.plan.context()
@@ -824,7 +853,7 @@ class Agent:
 
         estimate = size(self.messages)
         if estimate <= budget:
-            return combined, self.messages
+            return combined, self._with_user_quotes(self.messages, budget - estimate)
         if not self.settings.auto_compact:
             raise ContextBudgetError(
                 f"Estimated context {estimate} exceeds budget {budget}; "
@@ -838,7 +867,7 @@ class Agent:
             preview = fit_tool_results(self.messages, budget, size)
             if preview is not None:
                 self._report_preview("main", estimate, size(preview))
-                return combined, preview
+                return combined, self._with_user_quotes(preview, budget - size(preview))
         if not starts:
             raise ContextBudgetError(
                 f"Estimated context {estimate} exceeds context_budget={budget}. "
@@ -863,7 +892,7 @@ class Agent:
         self, keep_recent: int | None = None, *, system: str | None = None,
         tools: list[dict] | None = None, require_budget: bool = False,
     ) -> bool:
-        """用一次模型请求总结旧消息，成功后用新摘要和近期消息替换原上下文。
+        """用一次模型请求总结旧消息，成功后保留新摘要、少量原话和近期消息。
 
         keep_recent 指定近期消息保留目标，省略时读取 compact_keep_recent 配置。
         先按完整交互选出近期消息，再把其余旧消息与已有摘要一起交给当前模型总结。
@@ -892,7 +921,7 @@ class Agent:
     async def _summarize_history(
         self, starts: list[int], system: str, tools: list[dict], *, require_budget: bool,
     ) -> list[dict[str, Any]]:
-        """对旧交互做一次摘要。校验通过后更新历史，返回可发送的近期消息。"""
+        """生成并校验摘要，成功后更新历史，返回带有可选原话的主请求消息。"""
         budget = self.settings.context_budget
         output = self.settings.max_tokens
         removed = starts[0]
@@ -993,15 +1022,25 @@ class Agent:
                     "Context unchanged. Reduce input or increase context_budget."
                 )
             self._report_preview("main", after, estimate_context(request, combined, tools, output))
+        # 只从本次移除的交互补充原话。不能为保留原话挤掉近期消息或抵消压缩收益。
+        limit = min(self.settings.compact_user_tokens, budget - after, before - after - 1)
+        candidates = self.user_quotes + older_user_inputs(older, self._original_inputs)
+        quotes, cost = select_user_quotes(candidates, limit)
+        # 校验全部通过后才一起替换，失败时旧摘要、原话和完整消息都保留。
         self.context_summary = summary
-        self.messages = retained
-        annotate(removed=removed, before=before, after=after)
+        self.user_quotes = quotes
+        self._retain_messages(retained)
+        after += cost
+        annotate(
+            removed=removed, before=before, after=after,
+            quote_count=len(quotes), quote_tokens=cost,
+        )
         if self.callbacks.on_compaction:
             self.callbacks.on_compaction(
                 f"Context summarized: {removed} older messages, "
                 f"estimated budget {before} → {after}."
             )
-        return request
+        return [quote_message(quotes), *request] if quotes else request
 
     def compact_history(self, keep_recent: int = 6) -> None:
         """直接移除较早消息，只保留近期完整交互，不为被移除内容生成摘要。
@@ -1013,7 +1052,7 @@ class Agent:
         """
         retained = compact_messages(self.messages, keep_recent)
         removed = len(self.messages) - len(retained)
-        self.messages = retained
+        self._retain_messages(retained)
         logger.info("Compacted history: removed %d messages", removed)
 
     @property

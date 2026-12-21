@@ -11,7 +11,7 @@ from codetrail.compaction import ContextBudgetError
 from codetrail.config import Settings
 from codetrail.tracing import annotate, span
 from evals.failures import FailureCase
-from evals.graders import classify_reply, grade
+from evals.graders import classify_ack, classify_reply, grade
 from evals.metrics import context_metrics, outcomes, timeline, trial_metrics
 from evals.replay import ReplayClient
 from evals.tasks import Task
@@ -19,7 +19,8 @@ from evals.workspace import build_registry
 
 # 每个组名对应一种 Agent 配置。相邻两组只改变一个开关，方便比较它的作用。
 VARIANTS = ("base", "planning", "full", "auto", "enhanced")
-CONTEXT_VARIANTS = ("intact", "trim", "summary", "automatic")
+QUOTE_VARIANTS = {"summary": "summary-quotes", "automatic": "automatic-quotes"}
+CONTEXT_VARIANTS = ("intact", "trim", *QUOTE_VARIANTS, *QUOTE_VARIANTS.values())
 
 
 async def run_dialogue(agent: Agent, task: Task, variant: str) -> str:
@@ -27,12 +28,18 @@ async def run_dialogue(agent: Agent, task: Task, variant: str) -> str:
     for number, exchange in enumerate((*task.history, None), start=1):
         # 每轮独立标记停止原因，工具和摘要消耗都归入触发它们的用户轮次。
         with span("interaction", number=number) as step:
-            reply = await agent.run(exchange.request() if exchange else task.request())
+            # 只把题面视作原话，排除评测器每轮追加的读日志和回复 OK 等提示。
+            reply = await agent.run(
+                exchange.request() if exchange else task.request(),
+                memory_query=exchange.prompt if exchange else None,
+            )
             if exchange and step.status == "end_turn":
-                step.data["ack"] = reply.strip() == "OK"
+                # 保留确认类别供失败分析，只有精确的 OK 才通过本轮检查。
+                step.data["ack_kind"] = classify_ack(reply)
+                step.data["ack"] = step.data["ack_kind"] == "ok"
                 if exchange.compact:
                     # 同一轮结束后再分组。完整历史不处理，自动组由主循环自己判断。
-                    if variant == "summary":
+                    if variant in ("summary", "summary-quotes"):
                         await agent.summarize_history()
                     elif variant == "trim":
                         before = len(agent.messages)
@@ -69,7 +76,10 @@ async def run_trial(
             task.prepare(workspace)
             local = replace(settings, working_dir=workspace, auto_approve=True, mcp_servers={})
             if task.history:
-                local.auto_compact = variant == "automatic"
+                local.auto_compact = variant in ("automatic", "automatic-quotes")
+                # 保留原实验组的行为，只有显式选择原话组才开启新策略。
+                if variant not in QUOTE_VARIANTS.values():
+                    local.compact_user_tokens = 0
 
             # 第 4 步，按组名配置 Agent。planning 在 base 上提供 TodoWrite，
             # full 只验证已有测试，auto 允许模型选择补测，enhanced 强制补测。
@@ -130,7 +140,7 @@ async def run_trial(
             else:
                 checks = await grade(
                     task, workspace, reply, row["trace"],
-                    pytest_image=pytest_image, failure=failure,
+                    pytest_image=pytest_image, failure=failure, context=row.get("context"),
                 )
             row["grade_ms"] = round((perf_counter() - start) * 1000, 2)
             checks["end_turn"] = root.status == "end_turn"

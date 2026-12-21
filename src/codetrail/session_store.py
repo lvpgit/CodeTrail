@@ -10,8 +10,8 @@ from pathlib import Path
 
 from codetrail.session_state import SessionState
 
-SCHEMA_VERSION = 3
-SUPPORTED_VERSIONS = (1, 2, SCHEMA_VERSION)
+SCHEMA_VERSION = 4
+SUPPORTED_VERSIONS = (1, 2, 3, SCHEMA_VERSION)
 
 
 def workspace_key(path: Path) -> str:

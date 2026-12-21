@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from codetrail.config import CONTEXT_INT_FIELDS
+from codetrail.config import CONTEXT_INT_FIELDS, validate_context_int
 
 logger = logging.getLogger("codetrail")
 
@@ -73,6 +73,7 @@ class CodeTrailConfig:
     verifier_max_tokens: int | None = None
     verifier_retry_max_tokens: int | None = None
     compact_keep_recent: int | None = None
+    compact_user_tokens: int | None = None
     memory_top_k: int | None = None
     memory_max_tokens: int | None = None
     mcp_servers: dict | None = None
@@ -233,8 +234,8 @@ class CodeTrailConfig:
             if value is not None:
                 if key == "auto_compact" and not isinstance(value, bool):
                     raise ValueError("auto_compact must be true or false")
-                if key != "auto_compact" and (type(value) is not int or value <= 0):
-                    raise ValueError(f"{key} must be a positive integer")
+                if key != "auto_compact":
+                    validate_context_int(key, value)
                 setattr(settings, key, value)
         return settings
 
@@ -289,11 +290,9 @@ def set_config_value(key: str, value: Any, global_: bool = False,
         value = json.loads(value) if isinstance(value, str) else value
         parse_mcp_servers(value)
     elif key in CONTEXT_INT_FIELDS:
-        if isinstance(value, bool) or not isinstance(value, (int, str)):
-            raise ValueError(f"{key} must be a positive integer")
-        value = int(value)
-        if value <= 0:
-            raise ValueError(f"{key} must be a positive integer")
+        if isinstance(value, str):
+            value = int(value)
+        validate_context_int(key, value)
     elif key == "auto_compact":
         if isinstance(value, str) and value.lower() in ("true", "1", "yes", "false", "0", "no"):
             value = value.lower() in ("true", "1", "yes")

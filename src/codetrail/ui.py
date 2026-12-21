@@ -680,6 +680,13 @@ class REPL:
         if summary:
             self.console.print("Earlier context summary (not the original transcript)", style="info")
             self._render_markdown(preview(summary, 4000))
+        if self.agent.user_quotes:
+            self.console.print(
+                f"Earlier user messages retained: {len(self.agent.user_quotes)}", style="info",
+            )
+            if show_all:
+                for quote in self.agent.user_quotes:
+                    self.console.print(Text(quote))
         if start:
             self.console.print(
                 f"Showing the last 3 user interactions; {len(starts) - 3} earlier hidden. "

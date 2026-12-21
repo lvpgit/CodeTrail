@@ -32,9 +32,11 @@ def tool_results(*ids):
 
 @pytest.fixture
 def agent():
+    """为纯裁剪测试创建仅包含历史状态的 Agent。"""
     # 历史管理不需要客户端，避免初始化凭据、网络连接和终端。
     instance = Agent.__new__(Agent)
     instance.messages = []
+    instance._original_inputs = {}
     instance._turn_count = 7
     return instance
 

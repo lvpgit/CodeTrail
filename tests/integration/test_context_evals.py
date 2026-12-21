@@ -6,7 +6,9 @@ from unittest.mock import patch
 import pytest
 from evals.context_report import context_pairs, context_tables
 from evals.datasets import select_cases
+from evals.graders import classify_ack, json_issues
 from evals.metrics import context_metrics
+from evals.replay import ReplayClient
 from evals.run import iter_trials, main, parser_for
 from evals.runner import run_trial
 from evals.tasks import Exchange, Task
@@ -33,6 +35,8 @@ def test_context_splits_and_preview(capsys):
 
 @pytest.mark.parametrize("args", [
     ["--variant", "trim"],
+    ["--compare-quotes"],
+    ["--dataset", "context-v1", "--task", "name-format", "--variant", "automatic-quotes"],
     ["--dataset", "context-v1", "--variant", "full"],
     ["--dataset", "context-v1", "--compare-verification"],
     ["--dataset", "context-v1", "--task", "C06", "--variant", "summary"],
@@ -84,6 +88,82 @@ async def test_wrong_field_and_missing_log_are_separate_failures(settings):
     assert row["status"] == "failed"
     assert not row["checks"]["read_1"] and not row["checks"]["field_a"]
     assert row["checks"]["field_b"] and not row["functional_passed"]
+    assert row["context"]["json_issues"] == {"fields": {"a": "wrong_type"}}
+
+
+@pytest.mark.parametrize(("reply", "kind"), [
+    (" OK\n", "ok"), ("**OK**", "ok_with_text"), ("已收到 OK。", "ok_with_text"),
+    ("  ", "empty"), ("ok", "other"), ("BOOK", "other"),
+])
+def test_ack_requires_exact_uppercase_ok(reply, kind):
+    """只放行去掉首尾空白的 OK，保留其他回复的类别供排查。"""
+    assert classify_ack(reply) == kind
+
+
+@pytest.mark.parametrize(("reply", "issues", "score", "detail"), [
+    ('示例 {"a": 1}', {"format": "invalid_json"}, "—", "JSON 无法解析"),
+    ('[1]', {"format": "not_object"}, "—", "JSON 顶层不是对象"),
+    ('{"a": true, "b": "私密值", "额外键": 2}', {
+        "fields": {"a": "wrong_type", "b": "wrong_value", "c": "missing"}, "extra_count": 1,
+    }, "0/3", "a 类型错误，b 值错误，c 缺失，多出 1 个字段"),
+    ('{"a": 1, "b": "x", "c": 2, "额外键": 3}', {"extra_count": 1}, "3/3", "多出 1 个字段"),
+    ('{"c": 2, "b": "x", "a": 1}', {}, "3/3", "通过"),
+])
+async def test_report_separates_ack_from_final_json(settings, reply, issues, score, detail):
+    """让首轮确认失败，核对报告仍能独立判断最终 JSON，且不会记录模型原文。"""
+    task = Task(
+        id="release", kind="answer", files={}, history=(Exchange("等待"),),
+        prompt="提交", expected={"a": 1, "b": "x", "c": 2},
+    )
+    client = MockAPIClient([make_text_response("OK，附加说明"), make_text_response(reply)])
+    with patch("codetrail.agent.APIClient", return_value=client):
+        row = await run_trial(task, settings, variant="summary", live=True)
+    assert row["context"]["json_issues"] == issues
+    assert row["status"] == "failed" and not row["checks"]["ack_1"]
+    assert row["functional_passed"] is (not issues)
+    assert row["trace"][0]["ack_kind"] == "ok_with_text"
+    if not issues:
+        assert row["reason"] == "ack_1"
+
+    meta = dict(mode="live", context_budget=1000, max_tokens=100, summary_max_tokens=50,
+                compact_keep_recent=2)
+    row["code"] = "X"
+    lines = context_tables(meta, [row], {})
+    result = "失败" if issues else "通过"
+    assert any(f"第 1 轮 OK 附带其他内容 | {result} | {detail} |" in line for line in lines)
+    assert any(f"| 未通过 | {score} |" in line for line in lines)
+    stored = json.dumps([row, lines], ensure_ascii=False)
+    assert all(text not in stored for text in ("附加说明", "私密值", "额外键", "示例"))
+
+
+def test_legacy_rows_do_not_invent_json_or_ack_causes():
+    """旧记录没有回复分类时，只根据已保留的布尔检查项说明哪些环节失败。"""
+    row = dict(
+        code="X", variant="trim", repeat=1, status="failed", reason="ack_1, field_a, answer",
+        functional_passed=False, trace=[{"kind": "interaction", "turn": 1, "ack": False}],
+        checks={"ack_1": False, "field_a": False, "answer": False, "end_turn": True},
+        context=context_metrics([], live=False), track="retention",
+    )
+    meta = dict(mode="replay", context_budget=1000, max_tokens=100, summary_max_tokens=50,
+                compact_keep_recent=2)
+    lines = context_tables(meta, [row], {})
+    assert any("第 1 轮 未精确匹配 | 失败 | 旧记录，无法确定原因" in line for line in lines)
+    assert any("| 未通过 | — |" in line for line in lines)
+
+
+async def test_missing_target_is_not_invalid_json(settings):
+    """目标文件未生成时报告缺少文件，和创建空文件、写错值分开。"""
+    task = Task(
+        id="missing", kind="file", files={}, editable=("out.json",), expected={"a": 1},
+        history=(Exchange("等待"),), prompt="写入",
+    )
+    client = MockAPIClient([make_text_response("OK"), make_text_response("DONE")])
+    with patch("codetrail.agent.APIClient", return_value=client):
+        row = await run_trial(task, settings, variant="intact", live=True)
+    assert row["context"]["json_issues"] == {"format": "missing_file"}
+    assert row["checks"]["delivery"] and not row["checks"]["file"]
+    assert json_issues("", task.expected) == {"format": "invalid_json"}
+    assert json_issues('{"a": 1.0}', task.expected) == {"fields": {"a": "wrong_type"}}
 
 
 async def test_early_write_cannot_be_hidden_by_a_correct_delivery(settings):
@@ -165,6 +245,51 @@ def test_usage_pairs_require_complete_success_and_real_counts():
     assert data["saving"] == pytest.approx(0.2)
 
 
+def test_quote_comparison_preserves_missing_rule_in_request_only(tmp_path, monkeypatch):
+    """让两组使用同一份漏掉 NFKC 的摘要，检查主模型能否看到原规则和后来的更正。"""
+    requests = []
+    stream = ReplayClient.stream_message
+
+    async def capture(client, messages, system, **kwargs):
+        """只截取下达最终编码任务时的请求，跳过模型后续工具调用。"""
+        if "现在按最终约定实现 names.py" in str(messages[-1]["content"]):
+            requests.append((system, messages.copy()))
+        async for event in stream(client, messages, system, **kwargs):
+            yield event
+
+    monkeypatch.setattr(ReplayClient, "stream_message", capture)
+    assert main([
+        "--dataset", "context-v1", "--compare-quotes", "--task", "name-format",
+        "--task", "short-policy", "--task", "build-recheck", "--output", str(tmp_path),
+    ]) == 0
+    (old_system, old), (new_system, new) = requests
+    # 各组的临时工作目录不同，单独比较提供给模型的摘要。
+    marker = "## Earlier conversation summary"
+    assert marker in old_system and old_system.split(marker)[1] == new_system.split(marker)[1]
+    assert "NFKC" not in old_system + new_system
+    assert "NFKC" not in str(old) and "NFKC" in new[0]["content"]
+    assert "只回复 OK" not in new[0]["content"] and "build.log" not in new[0]["content"]
+    assert old == new[1:] and "改成下划线" in str(old)
+    assert new[0]["role"] == "user" and "take precedence" in new[0]["content"]
+
+    folder, = tmp_path.glob("*/*")
+    raw = (folder / "results.jsonl").read_text(encoding="utf8")
+    assert "NFKC" not in raw
+    rows = {(r["task"], r["variant"]): r for r in map(json.loads, raw.splitlines())}
+    assert len(rows) == 6
+    for task, baseline, count in (("name-format", "summary", 2), ("build-recheck", "automatic", 1)):
+        original = [e for e in rows[task, baseline]["trace"] if e["kind"] == "summary"]
+        changed = [e for e in rows[task, baseline + "-quotes"]["trace"] if e["kind"] == "summary"]
+        assert original[0]["quote_count"] == 0
+        assert changed[0]["quote_count"] >= count and 0 < changed[0]["quote_tokens"] <= 512
+    control = rows["short-policy", "automatic"]["context"]
+    assert control == rows["short-policy", "automatic-quotes"]["context"]
+    pairs = context_pairs(list(rows.values()))
+    assert pairs["summary-quotes"]["matched"] == 1
+    assert pairs["automatic-quotes"]["matched"] == 2
+    assert "summary → summary-quotes" in (folder / "report.md").read_text(encoding="utf8")
+
+
 def test_offline_context_suite_covers_manual_auto_and_preview(tmp_path):
     """跑完整套多轮题，保证各分支实际触发，预算反例不会被当成成功或计入用量对照。"""
     with (
@@ -190,4 +315,6 @@ def test_offline_context_suite_covers_manual_auto_and_preview(tmp_path):
     assert rows["C10", "automatic"]["context"]["summaries"] >= 2
     previews = [e["target"] for e in rows["C08", "automatic"]["trace"] if e["kind"] == "preview"]
     assert previews == ["main", "summary"]
-    assert "逐轮累计用量" in (folder / "report.md").read_text(encoding="utf8")
+    report = (folder / "report.md").read_text(encoding="utf8")
+    assert "逐轮累计用量" in report
+    assert "C06 | intact | 1 | — | 未验收 | — | context_budget" in report

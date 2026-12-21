@@ -168,7 +168,11 @@ codetrail --help
 
 每次主模型请求前，CodeTrail 都会估算系统提示词、历史、工具定义和输出预留占用的空间。超出预算时，可以把较早的完整交互合并成摘要，或只在本次请求里发送长工具输出的首尾预览。压缩时会保留工具调用与对应结果的配对关系。
 
-输入 `/compact` 可手动生成摘要。摘要经校验通过后会替换旧消息并尝试保存，`/history all` 无法找回已被摘要替代的原文。工具输出预览只影响发送的副本。若没有可摘要的旧交互，或最新输入仍然太大，可以缩小任务范围、减少工具输出，或用 `/new` 另开会话。
+输入 `/compact` 可手动生成摘要。压缩后，模型能看到**历史摘要 + 少量早期用户原话 + 近期对话 + 当前请求**。程序优先保留较新的完整原话，跳过工具返回的日志和程序附加的 Skill 指南。后来的更正和当前请求优先。选取原话在本地完成，无需额外调用模型。
+
+摘要和选中的原话随会话保存，`/history all` 可查看保留内容。未保留的旧消息无法从快照找回。原话占用剩余预算，空间紧张时会少发或不发。用 `/config set compact_user_tokens 0` 可以关闭。工具输出预览只影响发送的副本。
+
+若没有可摘要的旧交互，或最新输入仍然太大，可以缩小任务范围、减少工具输出，或用 `/new` 另开会话。
 
 ## Skill 与 MCP
 
@@ -239,6 +243,7 @@ python -m codetrail --config mcp.http.example.json
 | `context_budget` | 32000 | 单次请求的估算总预算，包含输出预留 |
 | `summary_max_tokens` | 8192 | 单次摘要请求的输出上限 |
 | `compact_keep_recent` | 12 | 尽量保留的原始消息条数，实际按完整交互划分 |
+| `compact_user_tokens` | 512 | 已摘要的用户原话及说明最多占用的估算 Token 数，0 关闭 |
 | `memory_top_k` | 5 | 一次检索最多交给模型的记忆条数 |
 | `memory_max_tokens` | 1000 | 记忆片段可占用的估算 Token 上限 |
 
@@ -333,6 +338,20 @@ python -m evals.run --dataset agent-v1 --pilot --live --pytest-image codetrail-p
 ```
 
 一次执行可能请求模型多次。在线代码题用 `--pytest-image` 让公开测试、补充测试和隐藏测试分别运行在禁网容器中。另一选项 `--allow-local-code` 会直接在本机运行模型生成的 Python，仅适用于已隔离的环境。只读题可直接用 `python -m evals.run --live --task find-handler`。
+
+### 多轮上下文评测
+
+用 [context-v1](evals/datasets/context-v1/manifest.json) 检查 Agent 能否同时保留早期要求和后续更正。以下命令离线回放 4 道试跑题，共 10 次会话。
+
+```powershell
+python -m evals.run --dataset context-v1 --pilot --concurrency 3
+```
+
+原分组保持关闭原话的基线。加 `--compare-quotes` 可比较同一道题开启和关闭原话的表现，4 道试跑题共 8 次会话。固定压缩点比较 `summary` 和 `summary-quotes`，自动触发比较 `automatic` 和 `automatic-quotes`。在 `results.jsonl` 的摘要事件中，`quote_count` 和 `quote_tokens` 分别记录压缩时保留的原话条数和估算开销。
+
+先看 `report.md` 的“失败定位”。例如中间轮要求只回复 `OK`，模型却补充了解释，即使最终 JSON 正确，完整任务仍会失败。JSON 无法解析时不显示字段得分。解析出对象后，报告区分缺字段、类型错误、值错误和额外字段。详细类别保存在 `results.jsonl` 的 `trace[].ack_kind` 和 `context.json_issues`。
+
+比较用量时只配对双方都完整通过的同题同次会话。离线回放只估算输入。真实评测的上下文专项统计完整输入和输出，包含缓存读写及摘要请求，不能直接换算为费用降幅。
 
 ### 并发评测
 

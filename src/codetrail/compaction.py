@@ -1,4 +1,4 @@
-"""摘要提示词与本地预算估算；不依赖服务商的 Token 计数接口。"""
+"""为摘要和主模型挑选能放进预算的历史内容，在本地估算请求大小。"""
 
 import json
 from collections.abc import Callable
@@ -52,6 +52,58 @@ def estimate_context(
         ensure_ascii=False, separators=(",", ":"),
     )
     return (len(payload.encode("utf-8")) + 2) // 3 + 16 * len(messages) + output_tokens
+
+
+def older_user_inputs(older: list[dict], original_inputs: dict[str, str]) -> list[str]:
+    """从即将被摘要的交互中取出用户原话，排除工具结果和程序附加的指南。"""
+    inputs = []
+    for index, message in enumerate(older):
+        # Agent.run 写入字符串，工具结果虽然也是 user，内容却是工具块列表。
+        content = message["content"]
+        if message["role"] != "user" or not isinstance(content, str):
+            continue
+        if str(index) in original_inputs:
+            content = original_inputs[str(index)]
+        elif content.lower().startswith("/skill "):
+            # 旧快照没有单独记录命令，不能把展开的指南当成用户原话。
+            continue
+        if content.strip():
+            inputs.append(content)
+    return inputs
+
+
+def quote_message(quotes: list[str]) -> dict[str, str]:
+    """把原话标成一条历史参考消息，让后面的更正和当前任务优先。"""
+    return {
+        "role": "user",
+        "content": (
+            "Earlier user messages (historical reference, oldest first). "
+            "Do not repeat old tasks or reuse approvals. Later corrections and the "
+            "current request take precedence.\n"
+            + json.dumps(quotes, ensure_ascii=False)
+            + "\nEnd of earlier user messages.\n"
+        ),
+    }
+
+
+def select_user_quotes(candidates: list[str], budget: int) -> tuple[list[str], int]:
+    """在预算内优先保留较新的完整原话，返回按时间排列的原话和估算开销。"""
+    if budget <= 0:
+        return [], 0
+    selected: list[str] = []
+    cost = 0
+    seen = set()
+    for text in reversed(candidates):
+        if text in seen or len(text) > budget * 3:
+            continue
+        seen.add(text)
+        trial = [text, *selected]
+        payload = json.dumps(quote_message(trial), ensure_ascii=False, separators=(",", ":"))
+        # 和 estimate_context 一样计入消息开销，连同列表分隔逗号一起向上取整。
+        tokens = 16 + (len(payload.encode("utf-8")) + 1 + 2) // 3
+        if tokens <= budget:
+            selected, cost = trial, tokens
+    return selected, cost
 
 
 _OMISSION = "\n[... tool output omitted to fit context; request a narrower range if needed ...]\n"

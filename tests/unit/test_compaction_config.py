@@ -25,6 +25,16 @@ def test_verifier_limits_are_independent_and_follow_config_priority(monkeypatch,
     assert (settings.max_tokens, settings.summary_max_tokens) == (500, 600)
 
 
+def test_quote_budget_default_env_and_command(monkeypatch, tmp_path):
+    """确认环境变量能调整原话预算，项目设置的 0 能覆盖环境变量。"""
+    assert Settings().compact_user_tokens == 512
+    monkeypatch.setenv("CODETRAIL_COMPACT_USER_TOKENS", "320")
+    settings = Settings.from_env()
+    assert settings.compact_user_tokens == 320
+    set_config_value("compact_user_tokens", "0", working_dir=tmp_path)
+    assert CodeTrailConfig.load(tmp_path).apply_to(settings).compact_user_tokens == 0
+
+
 def test_retention_default_and_env(monkeypatch):
     monkeypatch.delenv("CODETRAIL_COMPACT_KEEP_RECENT", raising=False)
     assert Settings().compact_keep_recent == 12
@@ -62,6 +72,7 @@ def test_env_and_json_precedence(monkeypatch, tmp_path):
 @pytest.mark.parametrize("key,value", [
     ("auto_compact", "maybe"), ("context_budget", "0"), ("summary_max_tokens", "-1"),
     ("compact_keep_recent", "0"), ("compact_keep_recent", "1.5"),
+    ("compact_user_tokens", "-1"),
     ("verifier_max_tokens", "0"), ("verifier_retry_max_tokens", "-1"),
 ])
 def test_invalid_env_fails(monkeypatch, key, value):
@@ -74,6 +85,7 @@ def test_invalid_env_fails(monkeypatch, key, value):
     ("auto_compact", "maybe"), ("auto_compact", 1), ("context_budget", 0),
     ("context_budget", True), ("summary_max_tokens", -1), ("summary_max_tokens", 1.5),
     ("compact_keep_recent", 0), ("compact_keep_recent", True), ("compact_keep_recent", 1.5),
+    ("compact_user_tokens", -1), ("compact_user_tokens", False), ("compact_user_tokens", 1.5),
     ("verifier_max_tokens", False), ("verifier_retry_max_tokens", 0),
 ])
 def test_invalid_json_and_command_values_fail_without_writing(tmp_path, key, value):

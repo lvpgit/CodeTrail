@@ -317,6 +317,7 @@ async def test_restored_history_reaches_real_sdk_http_payload(make_repl, setting
     repl = make_repl()
     state = state_for("Please inspect greeting.txt")
     state.context_summary = "Previous task: keep public function names unchanged."
+    state.user_quotes = ["保留原函数名"]
     state.messages[1]["content"][0]["text"] = "The file contains a greeting."
     repl.session_store.save("saved", state, settings.working_dir, settings.model)
     captured = []
@@ -361,7 +362,10 @@ async def test_restored_history_reaches_real_sdk_http_payload(make_repl, setting
         assert sdk.is_closed()
 
     assert len(captured) == 2
-    assert captured[0]["messages"] == [
+    assert "保留原函数名" in captured[0]["messages"][0]["content"]
+    assert "保留原函数名" not in captured[0]["system"]
+    assert "保留原函数名" not in str(captured[1])
+    assert captured[0]["messages"][1:] == [
         *state.messages, {"role": "user", "content": "What did I ask before?"},
     ]
     assert "## Conversation history" in captured[0]["system"]
@@ -392,28 +396,33 @@ async def test_failed_manual_summary_preserves_database_and_context(make_repl, s
 
 
 def test_summary_config_can_be_changed_live(make_repl, monkeypatch, tmp_path):
+    """确认终端调整预算后，下一轮直接使用新值。"""
     monkeypatch.setattr("codetrail.codetrail_config.GLOBAL_CONFIG_PATH", tmp_path / "global.json")
     repl = make_repl()
     repl._handle_command("/config set auto_compact false")
     repl._handle_command("/config set context_budget 16000")
     repl._handle_command("/config set summary_max_tokens 512")
     repl._handle_command("/config set compact_keep_recent 18")
+    repl._handle_command("/config set compact_user_tokens 0")
     assert repl.settings.auto_compact is False
     assert repl.settings.context_budget == 16000
     assert repl.settings.summary_max_tokens == 512
     assert repl.settings.compact_keep_recent == 18
+    assert repl.settings.compact_user_tokens == 0
     repl._handle_command("/config")
     assert "context_budget" in repl.console.file.getvalue()
     assert "compact_keep_recent" in repl.console.file.getvalue()
 
 
 def test_history_preview_is_bounded_and_full_view_is_read_only(make_repl):
+    """默认只显示保留的原话条数，查看完整历史时也不执行历史里的工具。"""
     repl = make_repl()
     repl.agent.client = MockAPIClient([])
     repl.agent._execute_tools = AsyncMock(side_effect=AssertionError("Must not execute history"))
     state = SessionState()
     for index in range(5):
         state.messages.extend(state_for(f"question-{index}").messages)
+    state.user_quotes = ["[blue]earlier rule[/]"]
     state.messages[-1]["content"][0]["text"] = "x" * 4100 + "ANSWER_TAIL"
     state.messages[-1:-1] = [
         {"role": "assistant", "content": [
@@ -428,6 +437,7 @@ def test_history_preview_is_bounded_and_full_view_is_read_only(make_repl):
     assert repl._handle_command("/history") is False
     preview = repl.console.file.getvalue()
     assert "question-0" not in preview
+    assert "earlier rule" not in preview and "Earlier user messages retained: 1" in preview
     assert "question-1" not in preview
     for index in (2, 3, 4):
         assert f"question-{index}" in preview
@@ -443,6 +453,7 @@ def test_history_preview_is_bounded_and_full_view_is_read_only(make_repl):
     assert repl._handle_command("/history all") is False
     full = repl.console.file.getvalue()
     assert "question-0" in full
+    assert "[blue]earlier rule[/]" in full
     assert "ANSWER_TAIL" in full
     assert "RESULT_TAIL" in full
     assert repl.agent.export_state() == state
