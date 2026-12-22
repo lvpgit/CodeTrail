@@ -381,7 +381,13 @@ async def test_restored_history_reaches_real_sdk_http_payload(make_repl, setting
     assert "Error:" not in repl.console.file.getvalue()
 
 
-async def test_failed_manual_summary_preserves_database_and_context(make_repl, settings):
+@pytest.mark.parametrize("summary,notice", [
+    ("", "Context unchanged"), ("新摘要" * 2000, "Summary skipped"),
+])
+async def test_unused_manual_summary_preserves_database_and_context(
+    make_repl, settings, summary, notice,
+):
+    """摘要无效或没省空间时，终端说明原因，不覆盖已保存的会话。"""
     settings.compact_recent_tokens = 0
     repl = make_repl()
     state = state_for("old task " * 200)
@@ -389,12 +395,13 @@ async def test_failed_manual_summary_preserves_database_and_context(make_repl, s
     state.context_summary = "previous notes"
     repl.agent.restore_state(state)
     assert repl._save_session()
-    repl.agent.client = MockAPIClient([make_text_response("")])
+    repl.agent.client = MockAPIClient([make_text_response(summary)])
     await repl._dispatch_command("/compact")
     assert repl.agent.messages == state.messages
     assert repl.agent.context_summary == state.context_summary
     assert repl.session_store.load(repl.session_id, settings.working_dir).state == state
-    assert "Context unchanged" in repl.console.file.getvalue()
+    output = repl.console.file.getvalue()
+    assert notice in output and "No older complete interactions" not in output
 
 
 def test_summary_config_can_be_changed_live(make_repl, monkeypatch, tmp_path):

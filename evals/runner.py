@@ -117,7 +117,9 @@ async def run_trial(
                 row["agent_ms"] = root.duration_ms
                 row["trace"] = timeline(root, agent.registry.tool_names)
                 if task.history:
-                    row["context"] = context_metrics(row["trace"], live=live)
+                    row["context"] = context_metrics(
+                        row["trace"], live=live, final_turn=len(task.history) + 1,
+                    )
                 row.update(trial_metrics(row["trace"]))
                 row["stop"] = root.status
                 row["verification_required"] = agent.verification.required

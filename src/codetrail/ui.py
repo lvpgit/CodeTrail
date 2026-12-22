@@ -850,7 +850,7 @@ class REPL:
     async def _dispatch_command(self, cmd: str) -> bool:
         """执行用户输入的斜杠命令，返回是否退出程序。
 
-        /compact 需要等待模型摘要：成功后保存，失败则显示原因并保留上下文。
+        /compact 只在摘要替换了旧消息后保存。跳过原因由 Agent 通过回调显示。
         /memory 可能需要等待用户批准，其他命令交给同步的 _handle_command()。
         """
         command = cmd.strip().split(maxsplit=1)[0].lower()
@@ -874,11 +874,6 @@ class REPL:
             self.console.print(f"Context unchanged: {exc}", style="warning", markup=False)
             return False
         if not changed:
-            self.console.print(
-                "No older complete interactions to summarize. "
-                "All messages fit the retention target or belong to the latest interaction.",
-                style="muted",
-            )
             return False
         self._session_dirty = True
         # 摘要核心已验证消息完整配对，允许显式保存这个可继续对话的状态。

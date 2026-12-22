@@ -34,6 +34,7 @@ def timeline(root: Span, tool_names: list[str], turn: int | None = None) -> list
                 "max_tokens", "input_tokens", "output_tokens", "cache_read_input_tokens",
                 "cache_creation_input_tokens",
                 "estimated_input", "mode", "target", "before", "after",
+                "older_tokens", "candidate_tokens",
                 "removed", "kept_messages", "kept_tokens", "quote_count", "quote_tokens",
                 "ack", "ack_kind", "full_log",
             ):
@@ -44,13 +45,17 @@ def timeline(root: Span, tool_names: list[str], turn: int | None = None) -> list
     return events
 
 
-def context_metrics(events: list[dict], *, live: bool) -> dict:
-    """逐轮统计模型处理的 Token 和压缩次数，便于比较摘要开销何时被后续输入的减少抵消。"""
+def context_metrics(events: list[dict], *, live: bool, final_turn: int | None = None) -> dict:
+    """统计每轮模型用量、摘要开销和交卷时的日志补读次数，帮助解释压缩后的实际成本。"""
     turns = []
     cumulative = 0
+    log_seen = False
+    rereads = None
     for event in events:
         kind = event["kind"]
         if kind == "interaction":
+            if event["turn"] == final_turn:
+                rereads = 0
             turns.append({
                 "turn": event["turn"], "stop": event["status"], "amount": 0, "summary_amount": 0,
                 "summaries": 0, "previews": 0, "trims": 0, "reads": 0,
@@ -81,15 +86,24 @@ def context_metrics(events: list[dict], *, live: bool) -> dict:
             turn["trims"] += 1
         elif kind == "tool" and event["name"] == "Read":
             turn["reads"] += 1
+            # full_log 只在成功读取 build.log 时出现。指定行号的局部读取也算补读。
+            if "full_log" in event:
+                if rereads is None:
+                    log_seen = True
+                elif log_seen:
+                    rereads += 1
     for turn in turns:
         if cumulative is None or turn["amount"] is None:
             cumulative = None
         else:
             cumulative += turn["amount"]
         turn["cumulative"] = cumulative
+    costs = [t["summary_amount"] for t in turns]
     return {
         "unit": LIVE_CONTEXT_UNIT if live else "estimated_input",
         "turns": turns, "total": cumulative,
+        "summary_total": None if None in costs else sum(costs),
+        "final_log_rereads": rereads,
         **{k: sum(t[k] for t in turns) for k in ("summaries", "previews", "trims", "reads")},
     }
 

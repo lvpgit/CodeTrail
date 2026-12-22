@@ -85,6 +85,49 @@ def json_description(issues: dict) -> str:
     return "，".join(errors) or "通过"
 
 
+def summary_diagnostics(rows: list[dict]) -> list[str]:
+    """列出每次没有替换历史的原因，让读者区分正常跳过和执行中断。"""
+    causes = {
+        "no_older_messages": "没有需要摘要的旧交互",
+        "current_too_large": "去掉历史后当前交互仍超预算",
+        "source_too_large": "摘要请求超预算",
+        "request_error": "摘要请求异常",
+        "no_response": "未收到完整响应",
+        "output_limit": "摘要达到输出上限",
+        "tool_requested": "摘要请求调用工具",
+        "abnormal_stop": "摘要异常结束",
+        "empty_summary": "摘要正文为空",
+        "no_reduction": "新摘要未缩小请求",
+        "still_over_budget": "替换后仍超预算",
+    }
+    states = {"skipped": "跳过", "error": "中断", "cancelled": "取消"}
+    entries = []
+    for row in rows:
+        for event in row.get("trace", []):
+            if event["kind"] != "summary" or event["status"] not in states:
+                continue
+            reason = causes.get(event.get("reason"), "未记录具体原因")
+            if event.get("reason") == "no_reduction" and event.get("mode") == "auto":
+                reason += "，改用工具预览" if event["status"] == "skipped" else "，预览后仍超预算"
+            task = f"{row['task']}.json" if "task" in row else row["code"]
+            entries.append(
+                f"| {task} | {row['variant']} | {row['repeat']} | "
+                f"{event['turn']} | {states[event['status']]} | {reason} | "
+                f"{event.get('older_tokens', '—')} | {event.get('before', '—')} | "
+                f"{event.get('candidate_tokens', '—')} |"
+            )
+    if not entries:
+        return []
+    return [
+        "", "### 哪些摘要没有替换历史", "",
+        "跳过时保留原文。旧消息只计待摘要的消息，替换前和试替换均估算主请求总量，"
+        "含输出预留，不含可选原话。单位为估算 Token，缺少记录用 — 表示。", "",
+        "| 题目 | 组别 | 次数 | 用户轮次 | 结果 | 原因 | 旧消息 | 替换前 | 试替换 |",
+        "|---|---|---:|---:|---|---|---:|---:|---:|",
+        *entries,
+    ]
+
+
 def failure_table(rows: list[dict]) -> list[str]:
     """分开显示中间确认、最终功能和其他失败项，让读者看出答对却未完整交付的原因。"""
     failed = [r for r in rows if r["status"] != "passed"]
@@ -94,9 +137,10 @@ def failure_table(rows: list[dict]) -> list[str]:
     lines = [
         "", "### 失败定位", "",
         "中间轮须只回复 OK。最终功能单独检查答案、目标文件或测试，未验收表示没有结果。"
-        "同一次会话可以有多个问题。", "",
-        "| 题号 | 组别 | 次数 | 未通过的中间确认 | 最终功能 | JSON 检查 | 其他失败项或停止原因 |",
-        "|---|---|---:|---|---|---|---|",
+        "若 JSON 外还有说明文字或代码围栏，单独核对其中的对象，整份交付仍按格式错误计分。", "",
+        "| 题号 | 组别 | 次数 | 未通过的中间确认 | 最终功能 | JSON 检查 |"
+        " 其他失败项或停止原因 | 内嵌对象检查（不计分） |",
+        "|---|---|---:|---|---|---|---|---|",
     ]
     for row in failed:
         # 中断时可能还没执行最终判分，直接按已结束的轮次展示确认结果。
@@ -107,6 +151,8 @@ def failure_table(rows: list[dict]) -> list[str]:
         outcome = {True: "通过", False: "失败", None: "未验收"}[row["functional_passed"]]
         issues = row.get("context", {}).get("json_issues")
         detail = json_description(issues) if issues is not None else "—"
+        embedded = row.get("context", {}).get("embedded_json_issues")
+        content = json_description(embedded) if embedded is not None else "—"
         if issues is None and any(k.startswith("field_") for k in row["checks"]):
             detail = "通过" if row["functional_passed"] else "旧记录，无法确定原因"
         other = [
@@ -117,7 +163,7 @@ def failure_table(rows: list[dict]) -> list[str]:
         reason = "，".join(other) if row["checks"].get("end_turn") else row["reason"]
         lines.append(
             f"| {row['code']} | {row['variant']} | {row['repeat']} | {'，'.join(acks) or '—'} | "
-            f"{outcome} | {detail} | {reason or '—'} |"
+            f"{outcome} | {detail} | {reason or '—'} | {content} |"
         )
     return lines
 
@@ -190,14 +236,17 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
                 f"{base} | {strategy} | {rate} |"
             )
     lines += recent_table(pairs)
+    lines += summary_diagnostics(rows)
     lines += failure_table(rows)
     lines += [
         "", "### 每次会话的压缩与验收", "",
         f"累计值从第一轮起算，每个数对应一次用户输入结束时的{unit}。"
-        "摘要列为成功替换次数，预览包括主请求和摘要材料。"
-        "只对成功解析的 JSON 对象展示字段得分。", "",
-        "| 题号 | 组别 | 次数 | 结果 | 正确字段 | 裁剪 | 摘要 | 预览 | Read | 逐轮累计用量 |",
-        "|---|---|---:|---|---:|---:|---:|---:|---:|---|",
+        "摘要次数只计成功替换，摘要用量已含在累计值中，包含未采用的摘要请求。"
+        "补读指交卷时再次读取前面已读过的 build.log，包括局部读取。"
+        "只有能解析为 JSON 对象的交付物才统计字段得分。", "",
+        "| 题号 | 组别 | 次数 | 结果 | 正确字段 | 裁剪 | 摘要次数 | 摘要用量 |"
+        " 预览 | Read | 交卷补读 | 逐轮累计用量 |",
+        "|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for r in rows:
         ctx = r.get("context")
@@ -212,9 +261,12 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
         cumulative = " → ".join(
             str(t["cumulative"]) if t["cumulative"] is not None else "—" for t in ctx["turns"]
         )
+        cost = ctx.get("summary_total")
+        rereads = ctx.get("final_log_rereads")
         lines.append(
             f"| {r['code']} | {r['variant']} | {r['repeat']} | {result} | "
-            f"{score} | {ctx['trims']} | {ctx['summaries']} | {ctx['previews']} | "
-            f"{ctx['reads']} | {cumulative} |"
+            f"{score} | {ctx['trims']} | {ctx['summaries']} | "
+            f"{cost if cost is not None else '—'} | {ctx['previews']} | {ctx['reads']} | "
+            f"{rereads if rereads is not None else '—'} | {cumulative} |"
         )
     return [*lines, ""]

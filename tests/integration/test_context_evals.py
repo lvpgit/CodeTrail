@@ -4,7 +4,7 @@ import json
 from unittest.mock import patch
 
 import pytest
-from evals.context_report import context_pairs, context_tables
+from evals.context_report import context_pairs, context_tables, summary_diagnostics
 from evals.datasets import select_cases
 from evals.graders import classify_ack, json_issues
 from evals.metrics import context_metrics
@@ -153,6 +153,33 @@ def test_legacy_rows_do_not_invent_json_or_ack_causes():
     assert any("| 未通过 | — |" in line for line in lines)
 
 
+@pytest.mark.parametrize("reply,expected,detail", [
+    ('```json\n{"a":1}\n```', {}, "通过"),
+    ('答案是 {"a":"私密值"}。', {"fields": {"a": "wrong_type"}}, "a 类型错误"),
+    ('{"a":0} 或 {"a":1}', None, "—"),
+    ('{"a":', None, "—"),
+])
+async def test_embedded_json_never_changes_strict_grade(settings, reply, expected, detail):
+    """带围栏或说明的答案只诊断字段，不能获得严格分数，也不能在多份答案中挑对的。"""
+    task = Task(
+        id="format", kind="answer", files={}, history=(Exchange("等待"),),
+        prompt="交卷", expected={"a": 1},
+    )
+    client = MockAPIClient([make_text_response("OK"), make_text_response(reply)])
+    with patch("codetrail.agent.APIClient", return_value=client):
+        row = await run_trial(task, settings, variant="intact", live=True)
+    assert row["status"] == "failed" and not row["functional_passed"]
+    assert not row["checks"]["field_a"] and not row["checks"]["answer"]
+    assert row["context"]["json_issues"] == {"format": "invalid_json"}
+    assert row["context"].get("embedded_json_issues") == expected
+    assert "私密值" not in str(row)
+    row["code"] = "X"
+    meta = dict(mode="live", context_budget=1000, max_tokens=100, summary_max_tokens=50,
+                compact_keep_recent=2)
+    lines = context_tables(meta, [row], {})
+    assert any("JSON 无法解析" in line and line.endswith(f" | {detail} |") for line in lines)
+
+
 async def test_missing_target_is_not_invalid_json(settings):
     """目标文件未生成时报告缺少文件，和创建空文件、写错值分开。"""
     task = Task(
@@ -198,6 +225,47 @@ async def test_truncated_summary_stops_before_final_turn(settings):
     assert row["status"] == "failed" and row["reason"] == "summary_failed"
     assert row["context"]["total"] == 45 and row["context"]["summaries"] == 0
     assert client.call_count == 3 and row["functional_passed"] is None
+    assert row["context"]["final_log_rereads"] is None
+    step, = [e for e in row["trace"] if e["kind"] == "summary"]
+    assert step["reason"] == "output_limit" and "candidate_tokens" not in step
+    assert "中断 | 摘要达到输出上限" in summary_diagnostics([row])[-1]
+    # 老报告没有具体原因，不能根据停止位置猜测是截断还是摘要过长。
+    del step["reason"]
+    assert "未记录具体原因" in summary_diagnostics([row])[-1]
+
+
+async def test_skipped_summary_continues_dialogue_and_counts_request(settings):
+    """固定检查点跳过较长的摘要时，下一轮仍能看到原始要求，评测照常验收。"""
+    settings.compact_keep_recent = 2
+    task = Task(
+        id="unchanged", kind="answer", prompt="交卷", files={}, expected={"a": 1},
+        history=(Exchange("保留最初要求"), Exchange("保持", compact=True)),
+    )
+    client = MockAPIClient([make_text_response(text) for text in (
+        "OK", "OK", "私密摘要" * 100, '{"a":1}',
+    )])
+    with patch("codetrail.agent.APIClient", return_value=client):
+        row = await run_trial(task, settings, variant="summary", live=True)
+    assert row["status"] == "passed" and row["functional_passed"]
+    assert client.call_count == 4 and "保留最初要求" in str(client.requests[-1]["messages"])
+    assert "私密摘要" not in str(client.requests[-1]) + str(row)
+    context = row["context"]
+    assert context["summaries"] == 0 and context["summary_total"] == 15
+    assert context["total"] == 60 and context["final_log_rereads"] == 0
+    step, = [e for e in row["trace"] if e["kind"] == "summary"]
+    assert step["status"] == "skipped" and step["reason"] == "no_reduction"
+    assert step["candidate_tokens"] > step["before"] > step["older_tokens"]
+    assert "跳过 | 新摘要未缩小请求" in summary_diagnostics([row])[-1]
+
+
+def test_final_rereads_require_an_earlier_log_read():
+    """只统计交卷轮再次读取同一日志的次数，排除其他文件和首次读日志。"""
+    turn = {"kind": "interaction", "turn": 1, "status": "end_turn"}
+    read = {"kind": "tool", "name": "Read", "status": "ok"}
+    final = [dict(turn, turn=2), read, dict(read, full_log=False), dict(read, full_log=True)]
+    for earlier, expected in [(read, 0), (dict(read, full_log=True), 2)]:
+        metrics = context_metrics([turn, earlier, *final], live=True, final_turn=2)
+        assert metrics["reads"] == 4 and metrics["final_log_rereads"] == expected
 
 
 def test_live_pairs_include_cached_history_and_summary_once():

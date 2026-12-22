@@ -23,6 +23,7 @@ from codetrail.history import compact_messages, validate_history
 from codetrail.prompts import tools_to_api_schema
 from codetrail.session_store import SessionStore
 from codetrail.tools import ToolResult
+from codetrail.tracing import span
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 from tests.unit.test_history_compaction import text_reply, tool_call, tool_results
 
@@ -172,11 +173,13 @@ async def test_explicit_retention_overrides_config(agent):
     assert agent.messages == original[-4:]
 
 
-@pytest.mark.parametrize("kind", [
-    "empty", "truncated", "tool", "long", "exception", "cancel", "no_done",
+@pytest.mark.parametrize("kind,cause", [
+    ("empty", "empty_summary"), ("truncated", "output_limit"), ("tool", "tool_requested"),
+    ("exception", "request_error"), ("cancel", None), ("no_done", "no_response"),
+    ("abnormal", "abnormal_stop"),
 ])
-async def test_failed_summary_does_not_mutate_context(agent, kind):
-    """摘要异常时保留上次的原话、摘要和待处理消息。"""
+async def test_failed_summary_does_not_mutate_context(agent, kind, cause):
+    """区分摘要中断的原因，并保留上次的原话、摘要和待处理消息。"""
     agent.context_summary = "old notes"
     agent.user_quotes = ["keep this"]
     original = deepcopy(agent.messages)
@@ -195,19 +198,71 @@ async def test_failed_summary_does_not_mutate_context(agent, kind):
             response.stop_reason = "max_tokens"
         elif kind == "tool":
             response = make_tool_use_response("Echo", "bad", {"message": "do not execute"})
-        elif kind == "long":
-            response = make_text_response("x" * 30000)
+        elif kind == "abnormal":
+            response.stop_reason = "stop"
         agent.client = MockAPIClient([response])
     agent._execute_tools = AsyncMock()
     error = asyncio.CancelledError if kind == "cancel" else (
         RuntimeError if kind == "exception" else ContextBudgetError
     )
-    with pytest.raises(error):
+    with span("test") as root, pytest.raises(error):
         await agent.summarize_history()
+    step, = root.children
+    assert step.status == ("cancelled" if kind == "cancel" else "error")
+    assert step.data.get("reason") == cause
     assert agent.messages == original
     assert agent.context_summary == "old notes"
     assert agent.user_quotes == ["keep this"]
     agent._execute_tools.assert_not_called()
+
+
+async def test_manual_skips_larger_summary_without_losing_history_or_usage(agent):
+    """完整摘要更长时保留原文，记录比较结果和已产生的模型用量。"""
+    agent.context_summary = "old notes"
+    agent.user_quotes = ["keep this"]
+    original = deepcopy(agent.messages)
+    agent.client = MockAPIClient([make_text_response("x" * 30000)])
+    with span("test") as root:
+        assert not await agent.summarize_history()
+    step, = root.children
+    assert step.status == "skipped" and step.data["reason"] == "no_reduction"
+    assert step.data["candidate_tokens"] > step.data["before"] > step.data["older_tokens"]
+    assert "removed" not in step.data and "after" not in step.data
+    assert agent.messages == original and agent.context_summary == "old notes"
+    assert agent.user_quotes == ["keep this"]
+    assert agent.client.call_count == 1 and agent.client.usage.input_tokens == 10
+
+
+@pytest.mark.parametrize("has_tool", [True, False])
+async def test_auto_skips_larger_summary_only_if_original_preview_fits(agent, has_tool):
+    """自动摘要未省空间时，只允许用满足总预算的原文预览继续。"""
+    agent.context_summary = "旧摘要"
+    agent.user_quotes = ["旧要求"]
+    agent.messages = [make_user_message("确认"), text_reply(), make_user_message("继续")]
+    if has_tool:
+        agent.messages.extend([tool_call("a"), tool_results("a")])
+        agent.messages[-1]["content"][0]["content"] = "BEGIN" + "x" * 6000 + "END"
+    else:
+        agent.messages[-1]["content"] = "x" * 6000
+    original = deepcopy(agent.messages)
+    system = with_summary("system", agent.context_summary)
+    agent.settings.context_budget = estimate_context(original, system, [], 1024) - 1
+    agent.client = MockAPIClient([make_text_response("摘要" * 50)])
+    with span("test") as root:
+        if has_tool:
+            actual_system, request = await agent._prepare_context("system", [])
+            assert actual_system == system and request[:2] == original[:2]
+            assert "tool output omitted" in request[-1]["content"][0]["content"]
+            assert estimate_context(request, system, [], 1024) <= agent.settings.context_budget
+            validate_history(request)
+        else:
+            with pytest.raises(ContextBudgetError, match="did not reduce"):
+                await agent._prepare_context("system", [])
+    step, = root.children
+    assert step.status == ("skipped" if has_tool else "error")
+    assert step.data["reason"] == "no_reduction"
+    assert agent.messages == original and agent.context_summary == "旧摘要"
+    assert agent.user_quotes == ["旧要求"] and agent.client.call_count == 1
 
 
 @pytest.mark.parametrize("reason,blocks,expected", [
@@ -250,8 +305,12 @@ async def test_summary_errors_report_cause_without_exposing_content(
 
 
 async def test_no_older_interactions_or_invalid_pair_never_calls_model(agent):
+    """没有旧消息时说明跳过原因，工具链不完整时仍拒绝摘要。"""
     agent.messages = [make_user_message("latest"), text_reply()]
-    assert not await agent.summarize_history()
+    with span("test") as root:
+        assert not await agent.summarize_history()
+    step, = root.children
+    assert step.status == "skipped" and step.data["reason"] == "no_older_messages"
     agent.messages.append(tool_call("pending"))
     with pytest.raises(ValueError, match="no results"):
         await agent.summarize_history()
@@ -438,6 +497,7 @@ async def test_disabled_auto_stops_over_budget_but_manual_still_works(agent):
 
 @pytest.mark.parametrize("case", ["recent", "source", "only_interaction"])
 async def test_unsummarizable_budget_stops_without_model_call(agent, case):
+    """区分当前交互过长和旧消息过长，两种情况都不发送已知超限的请求。"""
     agent.settings.context_budget = 1500
     if case == "recent":
         agent.messages[-1] = text_reply("x" * 9000)
@@ -449,13 +509,18 @@ async def test_unsummarizable_budget_stops_without_model_call(agent, case):
     else:
         agent.messages = [make_user_message("x" * 9000)]
     original = deepcopy(agent.messages)
-    with pytest.raises(ContextBudgetError):
+    with span("test") as root, pytest.raises(ContextBudgetError):
         await agent._prepare_context("system", [])
+    if case != "only_interaction":
+        step, = root.children
+        cause = "current_too_large" if case == "recent" else "source_too_large"
+        assert step.data["reason"] == cause
     assert agent.messages == original
     assert agent.client.call_count == 0
 
 
 async def test_summary_that_still_exceeds_budget_is_rejected_after_one_attempt(agent):
+    """摘要虽然变短但仍放不下时，明确记录超限原因并停止，不重复请求模型。"""
     retained = compact_messages(agent.messages)
     source = summary_messages("", agent.messages[:-len(retained)])
     agent.settings.context_budget = max(
@@ -464,8 +529,11 @@ async def test_summary_that_still_exceeds_budget_is_rejected_after_one_attempt(a
     )
     original = deepcopy(agent.messages)
     agent.client = MockAPIClient([make_text_response("x" * 300)])
-    with pytest.raises(ContextBudgetError, match="still exceeds"):
+    with span("test") as root, pytest.raises(ContextBudgetError, match="still exceeds"):
         await agent._prepare_context("system", [])
+    step, = root.children
+    assert step.data["reason"] == "still_over_budget"
+    assert step.data["before"] > step.data["candidate_tokens"] > agent.settings.context_budget
     assert agent.messages == original
     assert not agent.context_summary
     assert agent.client.call_count == 1

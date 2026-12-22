@@ -125,7 +125,8 @@ async def grade(
 ) -> dict[str, bool]:
     """按题型检查 Agent 的交付物，返回每项要求是否通过，供 run_trial() 判分并列出失败项。
 
-    多轮题把 JSON 问题另存到 context。严格判分只使用返回的布尔检查项。
+    多轮题把 JSON 问题另存到 context。若回复给 JSON 加了说明文字，额外检查其中的对象，
+    方便区分格式和内容问题。严格判分仍以整个交付物为准。
     """
     checks = {}
     if task.history:
@@ -143,6 +144,13 @@ async def grade(
             issues = json_issues(text, task.expected)
             if context is not None:
                 context["json_issues"] = issues
+                # 只诊断一个能独立解析的对象。多份答案不挑选，正文和字段值都不写入报告。
+                if text and issues.get("format") == "invalid_json":
+                    start, end = text.find("{"), text.rfind("}")
+                    if 0 <= start < end:
+                        embedded = json_issues(text[start:end + 1], task.expected)
+                        if "format" not in embedded:
+                            context["embedded_json_issues"] = embedded
             field_errors = issues.get("fields", {})
             for key in task.expected:
                 checks[f"field_{key}"] = "format" not in issues and key not in field_errors
