@@ -170,7 +170,9 @@ codetrail --help
 
 输入 `/compact` 可手动生成摘要。压缩后，模型能看到**历史摘要 + 少量早期用户原话 + 近期对话 + 当前请求**。程序优先保留较新的完整原话，跳过工具返回的日志和程序附加的 Skill 指南。后来的更正和当前请求优先。选取原话在本地完成，无需额外调用模型。
 
-摘要和选中的原话随会话保存，`/history all` 可查看保留内容。未保留的旧消息无法从快照找回。原话占用剩余预算，空间紧张时会少发或不发。用 `/config set compact_user_tokens 0` 可以关闭。工具输出预览只影响发送的副本。
+摘要和选中的原话随会话保存，`/history all` 可查看保留内容。未保留的旧消息无法从快照找回。原话占用剩余预算，空间紧张时会少发或不发。用 `/config set compact_user_tokens 0` 可以关闭。
+
+`Read` 返回的带行号文本超过 10 万字符时，工具保留所读范围的首尾，标明总行数和缺失行号。若请求仍超出预算，程序只在发送副本中进一步缩短预览，重新标出缺失范围。模型可以指定 `start` 和 `end` 补读当前文件，例如用 `start=450, end=470` 查看第 460 行附近的内容。文件修改后，补读会看到新版本。
 
 若没有可摘要的旧交互，或最新输入仍然太大，可以缩小任务范围、减少工具输出，或用 `/new` 另开会话。
 
@@ -257,7 +259,7 @@ python -m codetrail --config mcp.http.example.json
 
 | 机制 | 源码入口 |
 |---|---|
-| 上下文管理 | [交互边界](src/codetrail/history.py)、[预算与摘要](src/codetrail/compaction.py) |
+| 上下文管理 | [交互边界](src/codetrail/history.py)、[预算与摘要](src/codetrail/compaction.py)、[长文件预览](src/codetrail/read_preview.py) |
 | 任务规划 | [清单状态和校验](src/codetrail/planning.py)、[TodoWrite 工具](src/codetrail/tools/todo_tool.py) |
 | 测试验证与自我纠错 | [验证条件与执行结果](src/codetrail/verification.py)、[主循环与反馈](src/codetrail/agent.py) |
 | 会话与记忆 | [状态校验](src/codetrail/session_state.py)、[会话存储](src/codetrail/session_store.py)、[记忆存储](src/codetrail/memory_store.py)、[记忆检索](src/codetrail/memory_retrieval.py) |

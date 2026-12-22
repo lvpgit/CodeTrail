@@ -8,8 +8,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from codetrail.read_preview import format_read
 from codetrail.tools.base import BaseTool, ToolResult
-from codetrail.utils import is_binary, read_text_safe, safe_resolve, truncate_output
+from codetrail.utils import is_binary, read_text_safe, safe_resolve
 
 
 class FileReadTool(BaseTool):
@@ -18,7 +19,8 @@ class FileReadTool(BaseTool):
     name = "Read"
     description = (
         "Read a file from disk. Returns the file content with line numbers. "
-        "Use `start` and `end` to read a specific line range. "
+        "Long results show the first and last lines. Use `start` and `end` "
+        "to read missing lines from the current file (1-based, inclusive). "
         "If the file is binary, reports that instead of returning gibberish. "
         "If the path is a directory, lists its contents."
     )
@@ -45,10 +47,7 @@ class FileReadTool(BaseTool):
     async def run(
         self, input_data: dict[str, Any], working_dir: Path
     ) -> ToolResult:
-        """读取 input_data 的 path 并返回格式化结果。
-
-        可选 start/end 从 1 开始计数；working_dir 用于相对路径解析。返回带行号文本、目录列表或二进制提示。
-        """
+        """返回指定行的文本或首尾预览，遇到目录列出子项，遇到二进制文件只报告大小。"""
         path = safe_resolve(input_data["path"], working_dir)
 
         if not path.exists():
@@ -68,25 +67,7 @@ class FileReadTool(BaseTool):
             size = path.stat().st_size
             return ToolResult(f"Binary file ({size} bytes): {path}")
 
-        # ---- 文本读取 ----
-        content = read_text_safe(path)
-        lines = content.splitlines()
-
-        start = input_data.get("start")
-        end = input_data.get("end")
-
-        if start is not None:
-            start_idx = max(0, start - 1)
-            end_idx = (
-                len(lines) if (end is None or end == -1) else min(end, len(lines))
-            )
-            lines = lines[start_idx:end_idx]
-            offset = start_idx
-        else:
-            offset = 0
-
-        # 添加从 1 开始的行号，便于引用。
-        numbered = [
-            f"{i + offset + 1:>5}. {line}" for i, line in enumerate(lines)
-        ]
-        return ToolResult(truncate_output("\n".join(numbered)))
+        lines = read_text_safe(path).splitlines()
+        return ToolResult(format_read(
+            lines, input_data["path"], input_data.get("start", 1), input_data.get("end", -1)
+        ))
