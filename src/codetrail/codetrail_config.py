@@ -69,6 +69,7 @@ class CodeTrailConfig:
     timeout:      int | None  = None
     auto_compact: bool | None = None
     deduplicate_reads: bool | None = None
+    prune_search_results: bool | None = None
     context_budget: int | None = None
     summary_max_tokens: int | None = None
     verifier_max_tokens: int | None = None

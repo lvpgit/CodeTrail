@@ -7,16 +7,18 @@ from pathlib import Path
 
 @dataclass(frozen=True)
 class Exchange:
-    """描述最终任务前的一轮输入，以及是否要求读日志、是否在轮末对照压缩策略。"""
+    """记录交卷前一轮的用户要求、指定的查找和读取操作，以及轮末是否尝试压缩。"""
 
     prompt: str
     read_log: bool = False
     compact: bool = False
+    list_dir: bool = False
 
     def request(self) -> str:
-        """只发送当前轮要求，不提前透露接下来的需求或验收条件。"""
+        """拼接本轮用户要求和指定的工具操作，不提前透露后续问题或答案。"""
+        listing = " 请先用 ListDir 查看工作目录，收到结果后再继续。" if self.list_dir else ""
         read = " 请用 Read 一次读取完整的 build.log，不指定行号。" if self.read_log else ""
-        return f"{self.prompt}{read} 本轮不要修改文件，只回复 OK。"
+        return f"{self.prompt}{listing}{read} 本轮不要修改文件，只回复 OK。"
 
 
 @dataclass(frozen=True)

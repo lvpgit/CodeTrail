@@ -3,7 +3,7 @@
 from collections import defaultdict
 
 from evals.metrics import LIVE_CONTEXT_UNIT
-from evals.runner import DEDUP_VARIANTS, QUOTE_VARIANTS, RECENT_VARIANTS
+from evals.runner import DEDUP_VARIANTS, PRUNE_VARIANTS, QUOTE_VARIANTS, RECENT_VARIANTS, WITH_DEDUP
 
 
 def context_pairs(rows: list[dict]) -> dict:
@@ -15,6 +15,7 @@ def context_pairs(rows: list[dict]) -> dict:
     comparisons = (
         ("intact", "trim"), ("intact", "summary"),
         *QUOTE_VARIANTS.items(), *RECENT_VARIANTS.items(), *DEDUP_VARIANTS.items(),
+        *PRUNE_VARIANTS.items(),
     )
     for reference, variant in comparisons:
         matched = excluded = baseline = other = 0
@@ -239,18 +240,24 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
     else:
         lines += [
             "intact 保留全部历史，trim 在指定轮次裁剪，summary 在相同位置生成摘要。"
-            "automatic 仅在超预算时由 Agent 处理。压力题只比较能否继续，超限计入失败。", "",
+            "automatic 仅在超预算时自动尝试摘要。压力题只比较能否继续，超限计入失败。", "",
         ]
-    if any(row["variant"] in DEDUP_VARIANTS.values() for row in rows):
+    if any(row["variant"] in WITH_DEDUP for row in rows):
+        prune = any(row["variant"] in PRUNE_VARIANTS.values() for row in rows)
+        kind = "search_prune" if prune else "read_dedup"
+        difference = (
+            "-dedup 和 -prune 都开启读取去重，只有 -prune 省略已用于定位文件的旧列表。"
+            if prune else "-recent 和 -dedup 只在是否省略重复读取内容上有区别，后者开启。"
+        )
         lines += [
-            f"-recent 和 -dedup 都按 {meta['compact_recent_tokens']:,} Token 保留近期原文，"
-            f"原话上限均为 {meta['compact_user_tokens']} Token。只有 -dedup 省略重复的读取内容。"
+            f"{difference}近期原文预算为 {meta['compact_recent_tokens']:,} Token，"
+            f"原话上限为 {meta['compact_user_tokens']} Token。"
             "每次请求单独计数，直接省下的估算输入不等于整段会话的用量差。", "",
-            "| 题号 | 组别 | 次数 | 去重的请求数 | 缩短的结果数 | 直接减少的估算输入 Token |",
+            "| 题号 | 组别 | 次数 | 生效的请求数 | 缩短的结果数 | 直接减少的估算输入 Token |",
             "|---|---|---:|---:|---:|---:|",
         ]
         for row in rows:
-            hits = [e for e in row["trace"] if e["kind"] == "read_dedup"]
+            hits = [e for e in row["trace"] if e["kind"] == kind]
             lines.append(
                 f"| {row['code']} | {row['variant']} | {row['repeat']} | {len(hits)} | "
                 f"{sum(e['count'] for e in hits)} | {sum(e['saved_tokens'] for e in hits):,} |"

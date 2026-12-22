@@ -98,6 +98,8 @@ class ReplayClient(APIClient):
         # 上下文题先逐轮回复，最后才交卷。摘要请求单独处理，不消耗主任务的回复。
         if task.history:
             for exchange in task.history[start_after:]:
+                if exchange.list_dir:
+                    yield "ListDir", {"path": "."}
                 if exchange.read_log:
                     yield "Read", {"path": "build.log"}
                 yield "text", "OK"

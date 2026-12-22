@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 from evals.context_report import context_pairs, context_tables, summary_diagnostics
 from evals.datasets import select_cases
-from evals.graders import classify_ack, json_issues
+from evals.graders import classify_ack, dialogue_checks, json_issues
 from evals.metrics import context_metrics
 from evals.replay import ReplayClient
 from evals.run import iter_trials, main, parser_for
@@ -377,6 +377,45 @@ def test_dedup_comparison_keeps_reads_and_avoids_repeated_summary(tmp_path):
     assert hits and all(e["count"] == 1 and e["saved_tokens"] > 0 for e in hits)
     assert context_pairs(rows)["automatic-dedup"]["matched"] == 1
     assert "automatic-recent → automatic-dedup" in (folder / "report.md").read_text("utf8")
+
+
+def test_pruning_preserves_original_listing_on_followup(tmp_path, monkeypatch):
+    """核对实际发给模型的目录原文，确保追问时能看到先前被省略的 XML 文件名。"""
+    requests = []
+    stream = ReplayClient.stream_message
+
+    async def capture(client, messages, system, **kwargs):
+        """在离线模型返回预设答案前记录请求，避免只凭答对题判断列表已恢复。"""
+        requests.append(str(messages))
+        async for event in stream(client, messages, system, **kwargs):
+            yield event
+
+    monkeypatch.setattr(ReplayClient, "stream_message", capture)
+    assert main(["--dataset", "context-prune", "--output", str(tmp_path)]) == 0
+    folder, = tmp_path.glob("*/*")
+    rows = [json.loads(s) for s in (folder / "results.jsonl").read_text("utf8").splitlines()]
+    assert [r["variant"] for r in rows] == ["automatic-dedup", "automatic-prune"] * 2
+    assert context_pairs(rows)["automatic-prune"]["matched"] == 2
+    hits = [[e["turn"] for e in r["trace"] if e["kind"] == "search_prune"] for r in rows]
+    assert hits == [[], [2, 3, 4, 5], [], [2]]
+    # 最后一题先读日志，再登记工单，最后追问原目录下的 XML 文件。
+    read, register, revisit = requests[-3:]
+    assert "smoke-tests.xml" in read and "Listing omitted" not in read
+    assert "smoke-tests.xml" not in register and "Listing omitted" in register
+    assert "smoke-tests.xml" in revisit and "Listing omitted" not in revisit
+
+
+@pytest.mark.parametrize("variant", ["automatic-dedup", "automatic-prune"])
+def test_lookup_requires_a_model_decision_between_listing_and_reading(variant):
+    """两组都要求先看目录再选文件，同批执行两个工具即使读对文件也不满足要求。"""
+    args = parser_for().parse_args(["--dataset", "context-prune", "--variant", variant])
+    cases = select_cases(args)
+    assert len(cases) == 2 and all(c.variants == (variant,) for c in cases)
+    task = cases[0].task
+    events = [{"turn": 1, "root_listing": True}, {"turn": 1, "full_log": True}]
+    assert not dialogue_checks(task, events)["lookup_1"]
+    events.insert(1, {"turn": 1, "role": "main"})
+    assert dialogue_checks(task, events)["lookup_1"]
 
 
 def test_recent_comparison_changes_the_cut_without_changing_quote_policy(tmp_path):

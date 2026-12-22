@@ -35,15 +35,16 @@ def test_quote_budget_default_env_and_command(monkeypatch, tmp_path):
     assert CodeTrailConfig.load(tmp_path).apply_to(settings).compact_user_tokens == 0
 
 
-def test_read_dedup_config(monkeypatch, tmp_path):
-    """去重默认开启，允许在环境变量关闭后用项目配置重新启用。"""
-    assert Settings().deduplicate_reads
-    monkeypatch.setenv("CODETRAIL_DEDUPLICATE_READS", "false")
+@pytest.mark.parametrize("key", ["deduplicate_reads", "prune_search_results"])
+def test_context_filter_config(monkeypatch, tmp_path, key):
+    """两种精简规则默认开启，允许在环境变量关闭后用项目配置重新启用。"""
+    assert getattr(Settings(), key)
+    monkeypatch.setenv(f"CODETRAIL_{key.upper()}", "false")
     settings = Settings.from_env()
-    assert not settings.deduplicate_reads
+    assert not getattr(settings, key)
     monkeypatch.setattr("codetrail.codetrail_config.GLOBAL_CONFIG_PATH", tmp_path / "global.json")
-    set_config_value("deduplicate_reads", "true", working_dir=tmp_path)
-    assert CodeTrailConfig.load(tmp_path).apply_to(settings).deduplicate_reads
+    set_config_value(key, "true", working_dir=tmp_path)
+    assert getattr(CodeTrailConfig.load(tmp_path).apply_to(settings), key)
 
 
 def test_retention_default_and_env(monkeypatch):
@@ -89,6 +90,7 @@ def test_env_and_json_precedence(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("key,value", [
     ("deduplicate_reads", "maybe"),
+    ("prune_search_results", "maybe"),
     ("auto_compact", "maybe"), ("context_budget", "0"), ("summary_max_tokens", "-1"),
     ("compact_keep_recent", "0"), ("compact_keep_recent", "1.5"),
     ("compact_user_tokens", "-1"), ("compact_recent_tokens", "-1"),
@@ -102,6 +104,7 @@ def test_invalid_env_fails(monkeypatch, key, value):
 
 @pytest.mark.parametrize("key,value", [
     ("deduplicate_reads", 1),
+    ("prune_search_results", 1),
     ("auto_compact", "maybe"), ("auto_compact", 1), ("context_budget", 0),
     ("context_budget", True), ("summary_max_tokens", -1), ("summary_max_tokens", 1.5),
     ("compact_keep_recent", 0), ("compact_keep_recent", True), ("compact_keep_recent", 1.5),

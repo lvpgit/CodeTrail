@@ -1,0 +1,26 @@
+{
+  "kind": "answer",
+  "files": {
+    "archives/release-debug.log": "",
+    "archives/release-qa.log": "",
+    "archives/release-staging.log": "",
+    "archives/release-prod.log": "",
+    "reports/build-duration.csv": "",
+    "reports/smoke-tests.xml": "",
+    "reports/package-integrity.txt": "",
+    "reports/integration-tests.xml": "",
+    "reports/coverage-summary.json": "",
+    "reports/service-map.json": "",
+    "docs/deployment-runbook.md": "",
+    "docs/qa-notes.md": "",
+    "docs/release-readiness.md": "",
+    "scripts/validate-deployment.py": ""
+  },
+  "log": {"lines": 30, "marker": "ERROR code=B720 service=dispatch", "position": 11},
+  "history": [
+    {"prompt": "定位本次构建日志，保留 ERROR 行中的错误码。", "list_dir": true, "read_log": true},
+    {"prompt": "把这次排查登记在工单 INC-17 下。"}
+  ],
+  "prompt": "再看最初的目录列表，reports 下有哪些 XML 文件？只回复 JSON 对象，ticket 为工单号，code 为错误码，xml 为按字母顺序排列的文件名数组，不带目录。",
+  "expected": {"ticket": "INC-17", "code": "B720", "xml": ["integration-tests.xml", "smoke-tests.xml"]}
+}

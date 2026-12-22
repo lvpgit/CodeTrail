@@ -51,6 +51,8 @@ class TaskFileTool(BaseTool):
         if not self.is_read_only and path.relative_to(working_dir).as_posix() not in self.editable:
             return ToolResult("This file cannot be modified", is_error=True)
         result = await self.tool.run(input_data, working_dir)
+        if self.name == "ListDir" and not result.is_error and path == working_dir:
+            annotate(root_listing=True)
         if self.name == "Read" and not result.is_error and path == working_dir / "build.log":
             # 只保留是否按要求整份读取，不记录文件正文或模型的参数。
             annotate(full_log="start" not in input_data and "end" not in input_data)

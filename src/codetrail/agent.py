@@ -43,6 +43,7 @@ from codetrail.memory_retrieval import format_memories, retrieve
 from codetrail.memory_store import MemoryStore, MemoryStoreError
 from codetrail.planning import Plan
 from codetrail.prompts import MEMORY_PREFIX, build_system_prompt, tools_to_api_schema
+from codetrail.search_pruning import prune_search_results
 from codetrail.session_state import USAGE_KEYS, SessionState
 from codetrail.session_store import workspace_key
 from codetrail.skills import SkillCatalog
@@ -277,7 +278,7 @@ class Agent:
         combined = with_summary(
             system + self.verification.context() + self.plan.context(), self.context_summary,
         )
-        view = self._read_view(self.messages)
+        _, view = self._main_views()
         used = estimate_context(view, combined, tools, self.settings.max_tokens)
         if used > self.settings.context_budget and self.settings.auto_compact:
             # 历史本来就需压缩，先确保当前输入能放下，再由 _prepare_context 校验全部内容。
@@ -858,6 +859,13 @@ class Agent:
             return messages
         return deduplicate_reads(messages, self.settings.working_dir)
 
+    def _main_views(self) -> tuple[list[dict], list[dict]]:
+        """先用完整的读取结果判断哪些列表可省略，再对读取正文去重，返回两步各自的副本。"""
+        pruned = self.messages
+        if self.settings.prune_search_results:
+            pruned = prune_search_results(self.messages, self.settings.working_dir)
+        return pruned, self._read_view(pruned)
+
     def _retention_starts(self, view: list[dict], keep_recent: int | None = None) -> list[int]:
         """按本次要发送的消息大小选择摘要切分点，显式传入条数时沿用按条数保留的规则。"""
         if keep_recent is not None:
@@ -883,23 +891,25 @@ class Agent:
 
         def keep_history() -> tuple[str, list[dict], int] | None:
             """在不改写历史的前提下，尝试通过工具预览和临时调整输出上限放下请求。"""
-            fit = fit_request(self.messages, budget, output, input_size, deduplicated=view)
+            fit = fit_request(pruned, budget, output, input_size, deduplicated=view)
             if fit is None:
                 return None
             request, limit = fit
             used = input_size(request)
+            self._report_reduction("search_prune", "main", self.messages, pruned, input_size)
             if request is view:
-                self._report_dedup("main", self.messages, view, input_size)
-            elif request is not self.messages:
-                self._report_preview("main", input_size(self.messages) + output, used + output)
+                self._report_reduction("read_dedup", "main", pruned, view, input_size)
+            elif request is not pruned:
+                self._report_preview("main", input_size(pruned) + output, used + output)
             self._report_output_limit("main", output, limit)
             return combined, self._with_user_quotes(request, budget - used - limit), limit
 
-        # 先去重再估算，有时无需摘要就能保留全部交互。
-        view = self._read_view(self.messages)
+        # 先处理旧文件列表和重复读取，再决定是否需要摘要。
+        pruned, view = self._main_views()
         estimate = input_size(view) + output
         if estimate <= budget:
-            self._report_dedup("main", self.messages, view, input_size)
+            self._report_reduction("search_prune", "main", self.messages, pruned, input_size)
+            self._report_reduction("read_dedup", "main", pruned, view, input_size)
             return combined, self._with_user_quotes(view, budget - estimate), output
         if not self.settings.auto_compact:
             raise ContextBudgetError(
@@ -929,7 +939,9 @@ class Agent:
                 "Input kept intact. Increase context_budget if the model allows it."
             )
         with span("summary", mode="auto"):
-            request = await self._summarize_history(view, starts, system, tools, require_budget=True)
+            request = await self._summarize_history(
+                pruned, view, starts, system, tools, require_budget=True,
+            )
             if request is None:
                 # 本地调整已试过时不重复计算。未采用的摘要不参与后续请求。
                 local = None if try_local_first else keep_history()
@@ -944,10 +956,11 @@ class Agent:
         return with_summary(system, self.context_summary), messages, limit
 
     @staticmethod
-    def _report_dedup(
-        target: str, original: list[dict], view: list[dict], size: Callable[[list[dict]], int],
+    def _report_reduction(
+        kind: str, target: str, original: list[dict], view: list[dict],
+        size: Callable[[list[dict]], int] = estimate_message_tokens,
     ) -> None:
-        """在实际采用去重结果时记录缩短了几条 Read 以及估算减少的输入量，不记录文件内容。"""
+        """只记录本次请求实际省略了几条工具结果、少发了多少估算 Token，不记录正文。"""
         if original is view:
             return
         count = sum(
@@ -956,7 +969,7 @@ class Agent:
             for a, b in zip(old["content"], new["content"], strict=True)
         )
         if count:
-            with span("read_dedup", target=target, count=count) as event:
+            with span(kind, target=target, count=count) as event:
                 event.data["saved_tokens"] = size(original) - size(view)
 
     def _report_output_limit(self, target: str, configured: int, limit: int) -> None:
@@ -995,7 +1008,7 @@ class Agent:
         本函数不写数据库；由 UI 在手动摘要成功后或用户任务正常返回后保存。
         """
         self.settings.validate_context_settings()
-        view = self._read_view(self.messages)
+        pruned, view = self._main_views()
         starts = self._retention_starts(view, keep_recent)
         with span("summary", mode="manual"):
             if not starts or starts[0] == 0:
@@ -1012,13 +1025,13 @@ class Agent:
             if tools is None:
                 tools = tools_to_api_schema(self.main_tools)
             request = await self._summarize_history(
-                view, starts, system, tools, require_budget=require_budget,
+                pruned, view, starts, system, tools, require_budget=require_budget,
             )
             return request is not None
 
     async def _summarize_history(
-        self, view: list[dict], starts: list[int], system: str, tools: list[dict], *,
-        require_budget: bool,
+        self, pruned: list[dict], view: list[dict], starts: list[int], system: str,
+        tools: list[dict], *, require_budget: bool,
     ) -> tuple[list[dict[str, Any]], int] | None:
         """用有效摘要替换旧交互，返回主请求消息和输出上限。没省空间时不替换并返回 None。"""
         budget = self.settings.context_budget
@@ -1035,9 +1048,9 @@ class Agent:
             else:
                 # 连当前交互都过大时，先确认去掉历史后有机会放下，避免无效摘要请求。
                 if fit_request(
-                    self.messages[removed:], budget, output,
+                    pruned[removed:], budget, output,
                     lambda items: estimate_context(items, system, tools, 0),
-                    deduplicated=view[removed:] if view is not self.messages else None,
+                    deduplicated=view[removed:] if view is not pruned else None,
                 ) is None:
                     annotate(reason="current_too_large")
                     raise ContextBudgetError(
@@ -1045,8 +1058,9 @@ class Agent:
                         "previews, reduced output reserve and no history. Input kept intact."
                     )
         retained = self.messages[removed:]
-        # 说明只指向更晚的读取，所以保留后缀不会丢失引用。保存会话仍使用 retained。
-        request = view[removed:] if view is not self.messages else retained
+        # 只有主请求省略旧列表。生成摘要和保存会话时，仍从原始历史切分。
+        kept = pruned[removed:] if pruned is not self.messages else retained
+        request = view[removed:] if view is not pruned else kept
 
         def source_size(items: list[dict]) -> int:
             """估算摘要请求的输入，计入旧摘要和消息序列化后的包装。"""
@@ -1069,7 +1083,7 @@ class Agent:
             )
         material, summary_limit = source_fit
         if material is source_view:
-            self._report_dedup("summary", older, material, source_size)
+            self._report_reduction("read_dedup", "summary", older, material, source_size)
         elif material is not older:
             self._report_preview(
                 "summary", source_size(older) + configured, source_size(material) + configured,
@@ -1147,7 +1161,7 @@ class Agent:
         main_limit = output
         if require_budget and after > budget:
             fit = fit_request(
-                retained, budget, output, lambda items: estimate_context(items, combined, tools, 0),
+                kept, budget, output, lambda items: estimate_context(items, combined, tools, 0),
                 deduplicated=request,
             )
             if fit is None:
@@ -1157,16 +1171,18 @@ class Agent:
                     "Context unchanged after tool previews and output adjustment."
                 )
             fitted, main_limit = fit
-            if fitted is request:
-                self._report_dedup("main", retained, request, estimate_message_tokens)
-            elif fitted is not retained:
-                before_preview = estimate_context(retained, combined, tools, output)
+            if fitted is not request and fitted is not kept:
+                before_preview = estimate_context(kept, combined, tools, output)
                 preview_size = estimate_context(fitted, combined, tools, output)
                 self._report_preview("main", before_preview, preview_size)
-            request = fitted
             self._report_output_limit("main", output, main_limit)
-        elif require_budget:
-            self._report_dedup("main", retained, request, estimate_message_tokens)
+        else:
+            fitted = request
+        if require_budget:
+            self._report_reduction("search_prune", "main", retained, kept)
+            if fitted is request:
+                self._report_reduction("read_dedup", "main", kept, request)
+        request = fitted
         # 只从本次移除的交互补充原话。不能为保留原话挤掉近期消息或抵消压缩收益。
         limit = min(self.settings.compact_user_tokens, budget - after, before - after - 1)
         candidates = self.user_quotes + older_user_inputs(older, self._original_inputs)

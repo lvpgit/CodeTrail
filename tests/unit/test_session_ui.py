@@ -410,6 +410,7 @@ def test_summary_config_can_be_changed_live(make_repl, monkeypatch, tmp_path):
     repl = make_repl()
     repl._handle_command("/config set auto_compact false")
     repl._handle_command("/config set deduplicate_reads false")
+    repl._handle_command("/config set prune_search_results false")
     repl._handle_command("/config set context_budget 16000")
     repl._handle_command("/config set summary_max_tokens 512")
     repl._handle_command("/config set compact_keep_recent 18")
@@ -417,6 +418,7 @@ def test_summary_config_can_be_changed_live(make_repl, monkeypatch, tmp_path):
     repl._handle_command("/config set compact_user_tokens 0")
     assert repl.settings.auto_compact is False
     assert repl.settings.deduplicate_reads is False
+    assert repl.settings.prune_search_results is False
     assert repl.settings.context_budget == 16000
     assert repl.settings.summary_max_tokens == 512
     assert repl.settings.compact_keep_recent == 18

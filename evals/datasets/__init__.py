@@ -86,7 +86,10 @@ def select_cases(args) -> list[Case]:
             raise ValueError("上下文题不参与补测对照")
         dedup = args.compare_dedup or args.variant in DEDUP_VARIANTS.values()
         recent = dedup or args.compare_recent or args.variant in RECENT_VARIANTS.values()
-        if recent or args.compare_quotes or args.variant in QUOTE_VARIANTS.values():
+        # 专项清单可直接指定完整对照组。只选其中一组时，无需从摘要组重新推导。
+        direct = args.variant and all(args.variant in c.variants for c in cases)
+        quoted_group = args.compare_quotes or args.variant in QUOTE_VARIANTS.values()
+        if not direct and (recent or quoted_group):
             paired = []
             for case in cases:
                 # 固定轮次只和固定轮次比，自动触发只和自动触发比。

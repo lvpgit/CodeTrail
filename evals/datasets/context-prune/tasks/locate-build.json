@@ -1,0 +1,32 @@
+{
+  "kind": "answer",
+  "files": {
+    "archive/build-2025-10-01.log": "",
+    "archive/build-2025-10-02.log": "",
+    "archive/build-2025-10-03.log": "",
+    "archive/build-2025-10-04.log": "",
+    "archive/build-2025-10-05.log": "",
+    "archive/build-2025-10-06.log": "",
+    "archive/build-2025-10-07.log": "",
+    "archive/build-2025-10-08.log": "",
+    "archive/build-2025-10-09.log": "",
+    "artifacts/checksum.sha256": "",
+    "artifacts/release-notes.md": "",
+    "docs/on-call-procedures.md": "",
+    "docs/service-catalog.md": "",
+    "docs/rollback-checklist.md": "",
+    "reports/integration-tests.xml": "",
+    "reports/coverage-summary.json": "",
+    "reports/dependency-audit.txt": "",
+    "scripts/build-release.ps1": ""
+  },
+  "log": {"lines": 80, "marker": "ERROR code=E120 service=mail-worker", "position": 23},
+  "history": [
+    {"prompt": "查找本次构建日志，记住 ERROR 行的错误码和服务名，准备生成通报。", "list_dir": true, "read_log": true},
+    {"prompt": "暂定处理人为 lily，优先级 P2。"},
+    {"prompt": "处理人改为 eric，优先级提高到 P1。"},
+    {"prompt": "等待值班人确认，其他内容不变。"}
+  ],
+  "prompt": "现在提交故障通报，只回复 JSON 对象，键为 code、service、owner、priority，值均为字符串。",
+  "expected": {"code": "E120", "service": "mail-worker", "owner": "eric", "priority": "P1"}
+}

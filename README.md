@@ -168,6 +168,8 @@ codetrail --help
 
 每次主模型请求前，CodeTrail 都会估算系统提示词、历史、工具定义和输出预留占用的空间。超出预算时，可以把较早的完整交互合并成摘要，或只在本次请求里发送长工具输出的首尾预览。压缩时会保留工具调用与对应结果的配对关系。
 
+**找到文件后，模型还会反复看到整个目录吗？** 如果某轮先用 `Glob` 或 `ListDir` 找文件，之后只读了其中一个，后续主请求可以用一行说明代替长列表。原始列表还在会话中时，用户追问“最初的列表里还有哪些文件”，程序会把它重新发给模型。输入 `/trace` 可查看“省略旧文件列表”。
+
 **重复读取同一文件时会发生什么？** 每次 `Read` 仍然读取磁盘。估算预算前，程序先比较同一文件的读取结果。例如先读第 1～80 行，再读第 51～100 行，若第 51～80 行完全一致，就只在第一次结果中用简短说明代替这段正文。最新结果和两次调用记录都保留。去重只影响模型请求，不改写已保存的正文。用 `/trace` 查看缩短的结果数和估算减少的输入量。
 
 输入 `/compact` 可手动生成摘要。压缩后，模型能看到**历史摘要 + 少量早期用户原话 + 近期对话 + 当前请求**。
@@ -255,6 +257,7 @@ python -m codetrail --config mcp.http.example.json
 | `max_turns` | 50 | 一条用户输入允许的主模型调用轮数 |
 | `auto_compact` | `true` | 主请求超预算时自动尝试摘要、工具结果预览或临时调整输出上限 |
 | `deduplicate_reads` | `true` | 在主请求和摘要请求内分别省略重复的读取内容。可用 `/config set deduplicate_reads false` 关闭 |
+| `prune_search_results` | `true` | 仅在主请求中省略已用于定位文件的旧列表。可用 `/config set prune_search_results false` 关闭 |
 | `context_budget` | 32000 | 单次请求的估算总预算，包含输出预留 |
 | `summary_max_tokens` | 8192 | 单次摘要请求的输出上限 |
 | `compact_recent_tokens` | 6000 | 生成摘要时，近期完整交互的估算 Token 目标。设为 0 切回按条数保留 |
@@ -424,6 +427,16 @@ python -m evals.run --dataset context-recent --compare-dedup --task sync-cutover
 ```
 
 上下文评测的原有组保持关闭去重。`--compare-dedup` 固定近期原文和用户原话预算，对比关闭去重的 `-recent` 组和开启去重的 `-dedup` 组。先检查任务是否完成、读取次数是否符合要求，再比较摘要次数和整段会话用量。单次请求省略的内容可能改变后续压缩时机，不能直接累加作为整段节省量。
+
+### 旧文件列表对照
+
+先找出构建日志，再按更正后的负责人和优先级提交故障通报，检查后续请求能否省略目录 [locate-build.json](evals/datasets/context-prune/tasks/locate-build.json)（S01）。另一题登记工单后追问最初目录中的 XML 文件，检查能否恢复列表 [revisit-list.json](evals/datasets/context-prune/tasks/revisit-list.json)（S02）。
+
+```powershell
+python -m evals.run --dataset context-prune --concurrency 2
+```
+
+默认离线回放。两组都开启读取去重，只有 `automatic-prune` 省略旧文件列表。报告分别统计生效次数和整段会话的估算输入量。
 
 ### 并发评测
 

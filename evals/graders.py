@@ -84,6 +84,16 @@ def dialogue_checks(task: Task, events: list[dict], start_after: int = 0) -> dic
     for number, exchange in enumerate(task.history[start_after:], start=start_after + 1):
         current = [e for e in events if e["turn"] == number]
         checks[f"ack_{number}"] = any(e.get("ack") for e in current)
+        if exchange.list_dir:
+            checks[f"list_{number}"] = any(e.get("root_listing") for e in current)
+            if exchange.read_log:
+                # 目录结果返回后，至少还要有一次主模型请求，才能据此选择日志。
+                listed = next((i for i, e in enumerate(current) if e.get("root_listing")), None)
+                following = current[listed + 1:] if listed is not None else []
+                read = next((i for i, e in enumerate(following) if e.get("full_log")), 0)
+                checks[f"lookup_{number}"] = any(
+                    e.get("role") == "main" for e in following[:read]
+                )
         if exchange.read_log:
             checks[f"read_{number}"] = any(e.get("full_log") for e in current)
     return checks
