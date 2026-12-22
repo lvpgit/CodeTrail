@@ -110,7 +110,12 @@ def summary_diagnostics(rows: list[dict]) -> list[str]:
                 continue
             reason = causes.get(event.get("reason"), "未记录具体原因")
             if event.get("reason") == "no_reduction" and event.get("mode") == "auto":
-                reason += "，改用工具预览" if event["status"] == "skipped" else "，预览后仍超预算"
+                if event["status"] == "error":
+                    reason += "，本地调整后仍超预算"
+                elif event.get("fallback") == "output_limit":
+                    reason += "，临时调低输出上限"
+                else:
+                    reason += "，改用工具预览"
             task = f"{row['task']}.json" if "task" in row else row["code"]
             entries.append(
                 f"| {task} | {row['variant']} | {row['repeat']} | "

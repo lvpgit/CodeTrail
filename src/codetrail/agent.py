@@ -21,11 +21,13 @@ from codetrail.api_client import (
     request_model,
 )
 from codetrail.compaction import (
+    MIN_OUTPUT_RESERVE,
+    SHORT_HISTORY_TOKENS,
     SUMMARY_PROMPT,
     ContextBudgetError,
     estimate_context,
     estimate_message_tokens,
-    fit_tool_results,
+    fit_request,
     older_user_inputs,
     quote_message,
     select_user_quotes,
@@ -348,7 +350,7 @@ class Agent:
             # 第 2 步，每次都读取最新状态。上次 pytest 失败时，报错在 messages 里，
             # check.context() 会提醒模型根据报错修复，并按原范围复测。
             tool_schemas = tools_to_api_schema(self.main_tools)
-            system_prompt, request_messages = await self._prepare_context(
+            system_prompt, request_messages, output_limit = await self._prepare_context(
                 base_system + check.context(), tool_schemas,
             )
             turns += 1
@@ -357,7 +359,7 @@ class Agent:
             # ---- 消费 API 流式响应 ----
             response = await request_model(
                 self.client, "main", messages=request_messages, system=system_prompt,
-                tools=tool_schemas or None, on_event=relay, max_tokens=self.settings.max_tokens,
+                tools=tool_schemas or None, on_event=relay, max_tokens=output_limit,
             )
             if response is None:
                 annotate(status="no_response")
@@ -395,6 +397,15 @@ class Agent:
 
             # ---- 检查停止条件 ----（没有工具调用，则停止）
             if not response.has_tool_use:
+                if (
+                    response.stop_reason == "max_tokens"
+                    and output_limit < self.settings.max_tokens
+                    and self.callbacks.on_compaction
+                ):
+                    self.callbacks.on_compaction(
+                        f"Reply reached the temporary limit of {output_limit} tokens "
+                        "and may be incomplete."
+                    )
                 annotate(status=response.stop_reason)
                 break
 
@@ -849,8 +860,8 @@ class Agent:
 
     async def _prepare_context(
         self, system: str, tools: list[dict],
-    ) -> tuple[str, list[dict[str, Any]]]:
-        """先为主请求放入摘要、近期消息和当前任务，再用剩余预算附上用户原话。"""
+    ) -> tuple[str, list[dict[str, Any]], int]:
+        """为本次主请求选好提示词、消息和输出上限，优先保留本轮完整输入。"""
         self.settings.validate_context_settings()
         # 同一次用户输入内计划也会改变。每轮从基础提示词重新拼接并计入预算。
         system += self.plan.context()
@@ -858,53 +869,75 @@ class Agent:
         budget = self.settings.context_budget
         output = self.settings.max_tokens
 
-        def size(messages: list[dict]) -> int:
-            """估算主请求保留这些消息时需要的总预算。"""
-            return estimate_context(messages, combined, tools, output)
+        def input_size(messages: list[dict]) -> int:
+            """只计算主请求的输入，剩下的预算才可分给本轮输出。"""
+            return estimate_context(messages, combined, tools, 0)
 
-        def preview_request() -> list[dict] | None:
-            """只缩短本次请求中的工具结果，仍然超预算时返回 None。"""
-            preview = fit_tool_results(self.messages, budget, size)
-            if preview is None:
+        def keep_history() -> tuple[str, list[dict], int] | None:
+            """在不改写历史的前提下，尝试通过工具预览和临时调整输出上限放下请求。"""
+            fit = fit_request(self.messages, budget, output, input_size)
+            if fit is None:
                 return None
-            reduced = size(preview)
-            self._report_preview("main", estimate, reduced)
-            return self._with_user_quotes(preview, budget - reduced)
+            view, limit = fit
+            used = input_size(view)
+            if view is not self.messages:
+                self._report_preview("main", estimate, used + output)
+            self._report_output_limit("main", output, limit)
+            return combined, self._with_user_quotes(view, budget - used - limit), limit
 
-        estimate = size(self.messages)
+        estimate = input_size(self.messages) + output
         if estimate <= budget:
-            return combined, self._with_user_quotes(self.messages, budget - estimate)
+            return combined, self._with_user_quotes(self.messages, budget - estimate), output
         if not self.settings.auto_compact:
             raise ContextBudgetError(
                 f"Estimated context {estimate} exceeds budget {budget}; "
                 "use /compact or increase context_budget."
             )
-        starts = self._retention_starts()
-        # 从第 0 条开始会保留全部消息，超预算时至少需要摘要一次旧交互。
-        starts = [start for start in starts if start > 0]
-        # 当前交互无法再按用户输入切分。若仅靠预览就够用，免去一次摘要请求。
-        if not starts or size(self.messages[starts[-1]:]) > budget:
-            preview = preview_request()
-            if preview is not None:
-                return combined, preview
+        starts = [start for start in self._retention_starts() if start > 0]
+        # 旧内容很少，或只剩当前任务也会超限时，先试本地调整，避免白做一次摘要。
+        try_local_first = (
+            not starts
+            or input_size(self.messages[starts[-1]:]) + output > budget
+            or (
+                not self.context_summary
+                and estimate_message_tokens(self.messages[:starts[0]]) <= SHORT_HISTORY_TOKENS
+            )
+        )
+        if try_local_first:
+            local = keep_history()
+            if local is not None:
+                return local
         if not starts:
             raise ContextBudgetError(
-                f"Estimated context {estimate} exceeds context_budget={budget}. "
-                f"System, summary, tools and output reserve use about {size([])}. "
-                "Tool previews cannot free enough space. "
-                "No older interaction to summarize. Reduce input or increase context_budget."
+                f"Full current interaction cannot fit context_budget={budget} even with "
+                f"tool previews and {min(output, MIN_OUTPUT_RESERVE)} output tokens. "
+                f"System, summary and tools use about {input_size([])} tokens. "
+                "Input kept intact. Increase context_budget if the model allows it."
             )
         with span("summary", mode="auto"):
             request = await self._summarize_history(starts, system, tools, require_budget=True)
             if request is None:
-                # 新摘要占用更多空间。原请求已经超限，只在工具预览足够省空间时继续。
-                request = preview_request()
-                if request is None:
+                # 本地调整已试过时不重复计算。未采用的摘要不参与后续请求。
+                local = None if try_local_first else keep_history()
+                if local is None:
                     raise ContextBudgetError(
-                        "Summary did not reduce estimated context and tool previews cannot "
-                        f"fit context_budget={budget}. Reduce input or increase context_budget."
+                        "Summary did not reduce estimated context and the original history "
+                        f"cannot fit context_budget={budget} after local adjustments."
                     )
-        return with_summary(system, self.context_summary), request
+                annotate(fallback="output_limit" if local[2] < output else "preview")
+                return local
+        messages, limit = request
+        return with_summary(system, self.context_summary), messages, limit
+
+    def _report_output_limit(self, target: str, configured: int, limit: int) -> None:
+        """记录本次临时让给输入的输出空间，提示用户设置本身没有改变。"""
+        if limit < configured:
+            with span("output_budget", target=target, before=configured, after=limit):
+                if self.callbacks.on_compaction:
+                    self.callbacks.on_compaction(
+                        f"User input kept. Output limit for this {target} request only: "
+                        f"{configured} → {limit} tokens."
+                    )
 
     def _report_preview(self, target: str, before: int, after: int) -> None:
         """告知用户哪些请求使用了节选，不打印工具正文。"""
@@ -954,8 +987,8 @@ class Agent:
 
     async def _summarize_history(
         self, starts: list[int], system: str, tools: list[dict], *, require_budget: bool,
-    ) -> list[dict[str, Any]] | None:
-        """用有效摘要替换旧交互并返回主请求消息。完整摘要未节省空间时保留原文并返回 None。"""
+    ) -> tuple[list[dict[str, Any]], int] | None:
+        """用有效摘要替换旧交互，返回主请求消息和输出上限。没省空间时不替换并返回 None。"""
         budget = self.settings.context_budget
         output = self.settings.max_tokens
         combined = with_summary(system, self.context_summary)
@@ -969,42 +1002,47 @@ class Agent:
                     break
             else:
                 # 连当前交互都过大时，先确认去掉历史后有机会放下，避免无效摘要请求。
-                if fit_tool_results(
-                    self.messages[removed:], budget,
-                    lambda items: estimate_context(items, system, tools, output),
+                if fit_request(
+                    self.messages[removed:], budget, output,
+                    lambda items: estimate_context(items, system, tools, 0),
                 ) is None:
                     annotate(reason="current_too_large")
                     raise ContextBudgetError(
                         f"Current interaction exceeds context_budget={budget} even with tool "
-                        "previews and no history. Reduce input or increase context_budget."
+                        "previews, reduced output reserve and no history. Input kept intact."
                     )
         retained = self.messages[removed:]
 
         def source_size(items: list[dict]) -> int:
-            """估算把旧摘要和选中的历史交给模型重新总结所需的预算。"""
+            """估算摘要请求的输入，计入旧摘要和消息序列化后的包装。"""
             return estimate_context(
-                summary_messages(self.context_summary, items), SUMMARY_PROMPT, None,
-                self.settings.summary_max_tokens,
+                summary_messages(self.context_summary, items), SUMMARY_PROMPT, None, 0,
             )
 
         older = self.messages[:removed]
         annotate(older_tokens=estimate_message_tokens(older))
-        material = fit_tool_results(older, budget, source_size)
-        if material is None:
+        # 上轮长输入在这一轮可能已成为历史，摘要请求也要能为原文腾出空间。
+        configured = self.settings.summary_max_tokens
+        source_fit = fit_request(older, budget, configured, source_size)
+        if source_fit is None:
             annotate(reason="source_too_large")
             raise ContextBudgetError(
                 f"Summary source exceeds context_budget={budget} even with tool previews; "
                 "increase the budget before summarizing."
             )
+        material, summary_limit = source_fit
         if material is not older:
-            self._report_preview("summary", source_size(older), source_size(material))
+            self._report_preview(
+                "summary", source_size(older) + configured, source_size(material) + configured,
+            )
+        self._report_output_limit("summary", configured, summary_limit)
         if require_budget and self.callbacks.on_compaction:
             self.callbacks.on_compaction(f"Automatically summarizing {removed} older messages…")
         source = summary_messages(self.context_summary, material)
         try:
             response = await request_model(
                 self.client, "summary", messages=source, system=SUMMARY_PROMPT, tools=None,
-                max_tokens=self.settings.summary_max_tokens,
+                max_tokens=summary_limit,
             )
         except Exception:
             annotate(reason="request_error")
@@ -1024,6 +1062,11 @@ class Agent:
         )
         if response.stop_reason == "max_tokens":
             annotate(reason="output_limit")
+            if summary_limit < configured:
+                raise ContextBudgetError(
+                    f"Summary reached its temporary output limit of {summary_limit} tokens "
+                    f"({details}). Input kept intact. No partial summary was saved."
+                )
             raise ContextBudgetError(
                 f"Summary reached its output limit summary_max_tokens="
                 f"{self.settings.summary_max_tokens} ({details}). "
@@ -1063,17 +1106,22 @@ class Agent:
                 )
             return None
         request = retained
+        main_limit = output
         if require_budget and after > budget:
-            request = fit_tool_results(
-                retained, budget, lambda items: estimate_context(items, combined, tools, output),
+            fit = fit_request(
+                retained, budget, output, lambda items: estimate_context(items, combined, tools, 0),
             )
-            if request is None:
+            if fit is None:
                 annotate(reason="still_over_budget")
                 raise ContextBudgetError(
                     f"Summarized context still exceeds budget ({after} > {budget}). "
-                    "Context unchanged. Reduce input or increase context_budget."
+                    "Context unchanged after tool previews and output adjustment."
                 )
-            self._report_preview("main", after, estimate_context(request, combined, tools, output))
+            request, main_limit = fit
+            if request is not retained:
+                preview_size = estimate_context(request, combined, tools, output)
+                self._report_preview("main", after, preview_size)
+            self._report_output_limit("main", output, main_limit)
         # 只从本次移除的交互补充原话。不能为保留原话挤掉近期消息或抵消压缩收益。
         limit = min(self.settings.compact_user_tokens, budget - after, before - after - 1)
         candidates = self.user_quotes + older_user_inputs(older, self._original_inputs)
@@ -1082,7 +1130,10 @@ class Agent:
         self.context_summary = summary
         self.user_quotes = quotes
         self._retain_messages(retained)
-        after += cost
+        # 试替换用相同的输出预留比较摘要收益，最终用量按这次真正发出的请求记录。
+        if quotes:
+            request = [quote_message(quotes), *request]
+        after = estimate_context(request, combined, tools, main_limit)
         annotate(
             removed=removed, after=after,
             kept_messages=len(retained), kept_tokens=estimate_message_tokens(retained),
@@ -1093,7 +1144,7 @@ class Agent:
                 f"Context summarized: {removed} older messages, "
                 f"estimated budget {before} → {after}."
             )
-        return [quote_message(quotes), *request] if quotes else request
+        return request, main_limit
 
     def compact_history(self, keep_recent: int = 6) -> None:
         """直接移除较早消息，只保留近期完整交互，不为被移除内容生成摘要。

@@ -238,7 +238,7 @@ def _trace_timeline(steps: list[tuple[int, dict]]) -> Table:
         "prepare": "准备上下文", "memory": "记忆检索", "approval": "人工审批",
         "summary": "生成摘要", "preview": "输出预览", "subagent": "子任务",
         "correction": "纠错反馈", "extra_decision": "补测决策",
-        "verifier": "独立验证",
+        "verifier": "独立验证", "output_budget": "临时调整输出上限",
     }
     roles = {
         "main": "主 Agent", "subagent": "子 Agent", "summary": "上下文摘要",

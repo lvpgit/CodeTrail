@@ -26,6 +26,31 @@ class ContextBudgetError(ValueError):
     """上下文超预算或摘要无法安全完成，调用方应保留原上下文。"""
 
 
+# 限制自动缩减输出空间的幅度。用户显式配置了更小的上限时仍按其配置执行。
+MIN_OUTPUT_RESERVE = 1024
+# 先用 512 作为短历史的试算界线。只改变尝试顺序，不限制摘要的输出长度。
+SHORT_HISTORY_TOKENS = 512
+
+
+def fit_request(
+    messages: list[dict], budget: int, max_tokens: int, input_size: Callable[[list[dict]], int],
+) -> tuple[list[dict], int] | None:
+    """返回能放下的消息副本和本次输出上限。无法保留用户原文时返回 None。
+
+    input_size 只算输入。先尽量保留配置的输出空间，允许对长工具结果做预览。
+    仍放不下时，才从输出预留中借空间。两次试算都不改原始消息。
+    """
+    view = fit_tool_results(messages, budget - max_tokens, input_size)
+    if view is not None:
+        return view, max_tokens
+    if max_tokens <= MIN_OUTPUT_RESERVE:
+        return None
+    view = fit_tool_results(messages, budget - MIN_OUTPUT_RESERVE, input_size)
+    if view is None:
+        return None
+    return view, min(max_tokens, budget - input_size(view))
+
+
 def with_summary(system: str, summary: str) -> str:
     """将历史摘要附加到基础系统提示词后，返回本次请求使用的完整提示词。
 

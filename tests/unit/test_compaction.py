@@ -10,6 +10,7 @@ import pytest
 from codetrail.agent import Agent, AgentCallbacks, make_user_message
 from codetrail.api_client import ThinkingBlock
 from codetrail.compaction import (
+    MIN_OUTPUT_RESERVE,
     SUMMARY_PROMPT,
     ContextBudgetError,
     estimate_context,
@@ -91,7 +92,8 @@ async def test_quote_budget_yields_to_current_input_without_resummarizing(agent)
     agent.messages = [make_user_message("现在改用下划线")]
     agent.context_summary = "旧任务"
     agent.user_quotes = ["用短横线"]
-    system, request = await agent._prepare_context("system", [])
+    system, request, limit = await agent._prepare_context("system", [])
+    assert limit == agent.settings.max_tokens
     assert request == [quote_message(agent.user_quotes), *agent.messages]
     agent.settings.context_budget = estimate_context(agent.messages, system, [], 1024)
     assert (await agent._prepare_context("system", []))[1] == agent.messages
@@ -250,7 +252,8 @@ async def test_auto_skips_larger_summary_only_if_original_preview_fits(agent, ha
     agent.client = MockAPIClient([make_text_response("摘要" * 50)])
     with span("test") as root:
         if has_tool:
-            actual_system, request = await agent._prepare_context("system", [])
+            actual_system, request, limit = await agent._prepare_context("system", [])
+            assert limit == agent.settings.max_tokens
             assert actual_system == system and request[:2] == original[:2]
             assert "tool output omitted" in request[-1]["content"][0]["content"]
             assert estimate_context(request, system, [], 1024) <= agent.settings.context_budget
@@ -368,7 +371,8 @@ async def test_auto_moves_whole_interactions_into_summary_when_retention_is_too_
         make_user_message("continue"),
     ]
     original = deepcopy(agent.messages)
-    system, request = await agent._prepare_context("system", [])
+    system, request, limit = await agent._prepare_context("system", [])
+    assert limit == agent.settings.max_tokens
     assert agent.messages == original[-1:]
     assert request == [quote_message(["first", "older"]), *agent.messages]
     source = json.loads(agent.client.requests[0]["messages"][0]["content"])
@@ -432,7 +436,8 @@ async def test_preview_after_summary_preserves_parallel_calls_and_error_flags(ag
         make_user_message("current"), tool_call("a", "b", "c"), results,
     ]
     original = deepcopy(agent.messages)
-    system, request = await agent._prepare_context("system", [])
+    system, request, limit = await agent._prepare_context("system", [])
+    assert limit == agent.settings.max_tokens
     assert agent.client.call_count == 1
     assert agent.messages == original[2:]
     assert estimate_context(request, system, [], 1024) <= 2000
@@ -454,7 +459,8 @@ async def test_multiple_tool_rounds_with_four_message_target_and_previous_histor
         result["content"][0]["content"] = "多轮工具返回" * 4500
         agent.messages.extend([tool_call(tool_id), result])
         original = deepcopy(agent.messages)
-        system, request = await agent._prepare_context("system", tools)
+        system, request, limit = await agent._prepare_context("system", tools)
+        assert limit == agent.settings.max_tokens
         assert estimate_context(original[2:], system, tools, 8192) > 32000
         assert estimate_context(request, system, tools, 8192) <= 32000
         assert validate_history(request) == [0, 2]
@@ -476,6 +482,142 @@ async def test_preview_never_shortens_human_answers_or_instructions(agent, name)
         await agent._prepare_context("system", [])
     assert agent.client.call_count == 0
     assert agent.messages == original
+
+
+async def test_long_input_borrows_output_space_then_next_turn_restores_it(agent):
+    """第一轮为完整原话借用输出空间，下一轮摘要旧原文后恢复配置的主请求上限。"""
+    agent.messages = []
+    agent.settings.max_tokens = agent.settings.summary_max_tokens = 4096
+    text = '开始"\n' + "请核对交付内容" * 850 + "最后保留这个约束"
+    tools = tools_to_api_schema(agent.main_tools)
+    budget = estimate_context([make_user_message(text)], "system", tools, 1800)
+    agent.settings.context_budget = budget
+    notices = []
+    agent.callbacks = AgentCallbacks(on_compaction=notices.append)
+    agent.client = MockAPIClient([make_text_response(value) for value in (
+        "OK", "已核对，保留最后的要求。", "完成",
+    )])
+    with span("test") as root:
+        assert await agent.run(text) == "OK"
+    assert agent.export_state().messages[0] == make_user_message(text)
+    first, = agent.client.requests
+    assert first["max_tokens"] == 1800 and first["messages"] == [make_user_message(text)]
+    event, = [s for s in root.children if s.kind == "output_budget"]
+    assert event.data == {"target": "main", "before": 4096, "after": 1800}
+    assert "4096 → 1800" in notices[0] and text not in str(event.data)
+
+    # 旧输入现在还要装进摘要请求。摘要和主请求的输出上限应分别计算。
+    assert await agent.run("继续") == "完成"
+    _, summary, final = agent.client.requests
+    assert summary["system"] == SUMMARY_PROMPT
+    assert json.loads(summary["messages"][0]["content"])["older_messages"][0]["content"] == text
+    assert MIN_OUTPUT_RESERVE <= summary["max_tokens"] < 4096
+    assert final["max_tokens"] == agent.settings.max_tokens == 4096
+    assert agent.settings.summary_max_tokens == 4096
+    for request in agent.client.requests:
+        assert estimate_context(
+            request["messages"], request["system"], request["tools"], request["max_tokens"],
+        ) <= budget
+
+
+@pytest.mark.parametrize("with_tool", [True, False])
+async def test_small_history_prefers_local_fit_over_summary(agent, with_tool):
+    """前几轮只有短问答时先预览工具结果，没有可预览内容才减少输出预留。"""
+    agent.settings.max_tokens = 4096
+    agent.messages = [make_user_message("初始要求"), text_reply(), make_user_message("继续" * 2400)]
+    if with_tool:
+        agent.messages.extend([tool_call("a"), tool_results("a")])
+        agent.messages[-1]["content"][0]["content"] = "log" * 2500
+    original = deepcopy(agent.messages)
+    agent.settings.context_budget = estimate_context(original, "system", [], 3096)
+    system, view, limit = await agent._prepare_context("system", [])
+    assert limit == (4096 if with_tool else 3096)
+    assert estimate_context(view, system, [], limit) <= agent.settings.context_budget
+    assert view[:3] == original[:3] and agent.messages == original
+    assert agent.client.call_count == 0 and not agent.context_summary
+    if with_tool:
+        assert "tool output omitted" in view[-1]["content"][0]["content"]
+        validate_history(view)
+
+
+async def test_long_input_survives_a_tool_call_and_output_recheck(agent):
+    """工具返回后重新计算输出空间，保留原话和调用配对，回答被截断时展示提示。"""
+    agent.messages = []
+    text = "请检索完整材料" * 650
+    tools = tools_to_api_schema(agent.main_tools)
+    agent.settings.max_tokens = 4096
+    budget = estimate_context([make_user_message(text)], "system", tools, 2600)
+    agent.settings.context_budget = budget
+    result = "很多结果" * 4000
+    notices = []
+    agent.callbacks = AgentCallbacks(on_compaction=notices.append)
+    agent.registry.get("Echo").execute = AsyncMock(return_value=ToolResult(output=result))
+    partial = make_text_response("partial")
+    partial.stop_reason = "max_tokens"
+    agent.client = MockAPIClient([
+        make_tool_use_response("Echo", "a", {"message": "short"}), partial,
+    ])
+    with span("test") as root:
+        assert await agent.run(text) == "partial"
+    first, second = agent.client.requests
+    assert root.status == "max_tokens" and "may be incomplete" in notices[-1]
+    assert first["max_tokens"] == 2600
+    assert MIN_OUTPUT_RESERVE <= second["max_tokens"] < first["max_tokens"]
+    assert second["messages"][0] == make_user_message(text)
+    assert "tool output omitted" in second["messages"][-1]["content"][0]["content"]
+    assert agent.messages[-2]["content"][0]["content"] == result
+    validate_history(second["messages"])
+    assert estimate_context(
+        second["messages"], second["system"], second["tools"], second["max_tokens"],
+    ) <= budget
+
+
+async def test_reduced_output_after_summary_uses_real_remaining_budget(agent):
+    """旧对话占用较大时先摘要，再为保留完整当前输入按需减少本次输出空间。"""
+    agent.settings.max_tokens = 4096
+    current = make_user_message("请核对" * 1700)
+    agent.messages = [make_user_message("旧" * 3300), text_reply(), current]
+    agent.settings.context_budget = estimate_context([current], "system", [], 1800)
+    with span("test") as root:
+        system, view, limit = await agent._prepare_context("system", [])
+    assert agent.client.call_count == 1 and view == [current]
+    assert agent.context_summary and MIN_OUTPUT_RESERVE <= limit < 1800
+    used = estimate_context(view, system, [], limit)
+    step, = root.children
+    assert step.data["after"] == used == agent.settings.context_budget
+    assert step.data["candidate_tokens"] > used
+
+
+@pytest.mark.parametrize("remaining", [MIN_OUTPUT_RESERVE, MIN_OUTPUT_RESERVE - 1])
+async def test_complete_input_boundary_does_not_silently_truncate(agent, remaining):
+    """刚好能保留最低输出空间时整条发送，再少一个 Token 就保留原文并停止。"""
+    agent.settings.max_tokens = 4096
+    agent.messages = [make_user_message("开头" + "x" * 9000 + "最后的要求")]
+    original = deepcopy(agent.messages)
+    agent.settings.context_budget = estimate_context(original, "system", [], remaining)
+    if remaining == MIN_OUTPUT_RESERVE:
+        _, view, limit = await agent._prepare_context("system", [])
+        assert view == original and limit == remaining
+    else:
+        with pytest.raises(ContextBudgetError, match="Input kept intact"):
+            await agent._prepare_context("system", [])
+    assert agent.messages == original and agent.client.call_count == 0
+    assert agent.settings.max_tokens == 4096
+
+
+async def test_reduced_summary_limit_cannot_commit_partial_text(agent):
+    """长输入进入旧历史后，即便临时调整了摘要上限，也不能保存截断的回复。"""
+    agent.settings.summary_max_tokens = 4096
+    original = deepcopy(agent.messages)
+    source = summary_messages("", original[:4])
+    agent.settings.context_budget = estimate_context(source, SUMMARY_PROMPT, None, 1500)
+    response = make_text_response("partial")
+    response.stop_reason = "max_tokens"
+    agent.client = MockAPIClient([response])
+    with pytest.raises(ContextBudgetError, match="temporary output limit of 1500"):
+        await agent.summarize_history()
+    assert agent.messages == original and not agent.context_summary
+    assert agent.client.call_count == 1 and agent.client.requests[0]["max_tokens"] == 1500
 
 
 async def test_under_budget_makes_only_main_request(agent):

@@ -48,7 +48,8 @@ async def test_keep_short_turns_after_long_tool_result(settings, mock_registry, 
     if auto:
         before = estimate_context(agent.messages, "sys", [], settings.max_tokens)
         settings.context_budget = before - 1
-        system, request = await agent._prepare_context("sys", [])
+        system, request, limit = await agent._prepare_context("sys", [])
+        assert limit == agent.settings.max_tokens
         assert estimate_context(request, system, [], settings.max_tokens) <= settings.context_budget
     else:
         assert await agent.summarize_history(system="sys", tools=[])
@@ -73,7 +74,8 @@ async def test_total_budget_can_require_fewer_turns(settings, mock_registry):
         make_user_message("继续"),
     ]
     assert estimate_message_tokens(agent.messages) < settings.compact_recent_tokens
-    system, request = await agent._prepare_context("sys", [])
+    system, request, limit = await agent._prepare_context("sys", [])
+    assert limit == agent.settings.max_tokens
     assert agent.messages == [make_user_message("继续")]
     assert estimate_context(request, system, [], settings.max_tokens) <= settings.context_budget
     assert client.call_count == 1
