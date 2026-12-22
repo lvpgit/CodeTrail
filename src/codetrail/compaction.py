@@ -5,6 +5,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from typing import Any
 
+from codetrail.history import validate_history
 from codetrail.read_preview import preview_read
 
 SUMMARY_PROMPT = """You summarize conversation records for a coding agent.
@@ -40,6 +41,16 @@ def with_summary(system: str, summary: str) -> str:
     )
 
 
+def _json_bytes(value: Any) -> int:
+    """按请求使用的紧凑 JSON 格式计算字节数，计入中文和转义字符。"""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _tokens(size: int, count: int) -> int:
+    """把 JSON 字节数换算成估算 Token，并加上每条消息的固定开销。"""
+    return (size + 2) // 3 + 16 * count
+
+
 def estimate_context(
     messages: list[dict[str, Any]], system: str, tools: list[dict] | None, output_tokens: int,
 ) -> int:
@@ -49,11 +60,35 @@ def estimate_context(
     输入按 UTF-8 字节数 / 3 加每条消息的开销估算，返回值用于与预算比较。
     不向服务商请求计数，因此结果可能高估或低估，不代表实际计费用量。
     """
-    payload = json.dumps(
-        {"messages": messages, "system": system, "tools": tools or []},
-        ensure_ascii=False, separators=(",", ":"),
-    )
-    return (len(payload.encode("utf-8")) + 2) // 3 + 16 * len(messages) + output_tokens
+    size = _json_bytes({"messages": messages, "system": system, "tools": tools or []})
+    return _tokens(size, len(messages)) + output_tokens
+
+
+def estimate_message_tokens(messages: list[dict]) -> int:
+    """只估算消息原文的占用，排除空列表的方括号、系统提示词、工具定义和输出预留。"""
+    return _tokens(_json_bytes(messages) - 2, len(messages))
+
+
+def token_retention_starts(messages: list[dict], budget: int) -> list[int]:
+    """从最新交互往前累计原文大小，返回可保留的起点，保留最多的排在最前面。
+
+    最新交互即使单独超出目标也要保留。再往前遇到放不下的一轮就停止，
+    让待摘要的旧消息保持连续，工具调用和结果也不会分开。
+    """
+    starts = validate_history(messages)
+    kept = []
+    end = len(messages)
+    size = 0
+    for start in reversed(starts):
+        # 每轮只序列化一次。去掉外层 []，相邻两轮之间补回一个逗号，累计后统一取整。
+        size += _json_bytes(messages[start:end]) - 2
+        if kept:
+            size += 1
+            if _tokens(size, len(messages) - start) > budget:
+                break
+        kept.append(start)
+        end = start
+    return kept[::-1]
 
 
 def older_user_inputs(older: list[dict], original_inputs: dict[str, str]) -> list[str]:
@@ -100,9 +135,9 @@ def select_user_quotes(candidates: list[str], budget: int) -> tuple[list[str], i
             continue
         seen.add(text)
         trial = [text, *selected]
-        payload = json.dumps(quote_message(trial), ensure_ascii=False, separators=(",", ":"))
+        size = _json_bytes(quote_message(trial))
         # 和 estimate_context 一样计入消息开销，连同列表分隔逗号一起向上取整。
-        tokens = 16 + (len(payload.encode("utf-8")) + 1 + 2) // 3
+        tokens = _tokens(size + 1, 1)
         if tokens <= budget:
             selected, cost = trial, tokens
     return selected, cost

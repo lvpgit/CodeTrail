@@ -874,7 +874,11 @@ class REPL:
             self.console.print(f"Context unchanged: {exc}", style="warning", markup=False)
             return False
         if not changed:
-            self.console.print("No older complete interactions to summarize.", style="muted")
+            self.console.print(
+                "No older complete interactions to summarize. "
+                "All messages fit the retention target or belong to the latest interaction.",
+                style="muted",
+            )
             return False
         self._session_dirty = True
         # 摘要核心已验证消息完整配对，允许显式保存这个可继续对话的状态。

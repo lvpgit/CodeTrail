@@ -177,6 +177,7 @@ def test_clear_is_persisted_and_resets_usage(make_repl, settings):
 
 
 async def test_compact_is_persisted_without_resurrecting_removed_messages(make_repl, settings):
+    settings.compact_recent_tokens = 0  # 固定按 12 条保留，重启后仍应得到同一份原文。
     repl = make_repl()
     state = state_for("old task " * 200)
     state.messages *= 8
@@ -381,6 +382,7 @@ async def test_restored_history_reaches_real_sdk_http_payload(make_repl, setting
 
 
 async def test_failed_manual_summary_preserves_database_and_context(make_repl, settings):
+    settings.compact_recent_tokens = 0
     repl = make_repl()
     state = state_for("old task " * 200)
     state.messages *= 8
@@ -403,15 +405,18 @@ def test_summary_config_can_be_changed_live(make_repl, monkeypatch, tmp_path):
     repl._handle_command("/config set context_budget 16000")
     repl._handle_command("/config set summary_max_tokens 512")
     repl._handle_command("/config set compact_keep_recent 18")
+    repl._handle_command("/config set compact_recent_tokens 2400")
     repl._handle_command("/config set compact_user_tokens 0")
     assert repl.settings.auto_compact is False
     assert repl.settings.context_budget == 16000
     assert repl.settings.summary_max_tokens == 512
     assert repl.settings.compact_keep_recent == 18
+    assert repl.settings.compact_recent_tokens == 2400
     assert repl.settings.compact_user_tokens == 0
     repl._handle_command("/config")
     assert "context_budget" in repl.console.file.getvalue()
     assert "compact_keep_recent" in repl.console.file.getvalue()
+    assert "compact_recent_tokens" in repl.console.file.getvalue()
 
 
 def test_history_preview_is_bounded_and_full_view_is_read_only(make_repl):

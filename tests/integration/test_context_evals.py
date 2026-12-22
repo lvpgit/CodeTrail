@@ -36,6 +36,8 @@ def test_context_splits_and_preview(capsys):
 @pytest.mark.parametrize("args", [
     ["--variant", "trim"],
     ["--compare-quotes"],
+    ["--compare-recent"],
+    ["--dataset", "context-v1", "--task", "name-format", "--variant", "automatic-recent"],
     ["--dataset", "context-v1", "--task", "name-format", "--variant", "automatic-quotes"],
     ["--dataset", "context-v1", "--variant", "full"],
     ["--dataset", "context-v1", "--compare-verification"],
@@ -288,6 +290,33 @@ def test_quote_comparison_preserves_missing_rule_in_request_only(tmp_path, monke
     assert pairs["summary-quotes"]["matched"] == 1
     assert pairs["automatic-quotes"]["matched"] == 2
     assert "summary → summary-quotes" in (folder / "report.md").read_text(encoding="utf8")
+
+
+def test_recent_comparison_changes_the_cut_without_changing_quote_policy(tmp_path):
+    """同一批更正只移动读日志的时机，核对原文保留量和报告中的对照方向。"""
+    assert main([
+        "--dataset", "context-recent", "--compare-recent", "--output", str(tmp_path),
+    ]) == 0
+    folder, = tmp_path.glob("*/*")
+    raw = (folder / "results.jsonl").read_text(encoding="utf8")
+    assert "atlas" not in raw
+    rows = [json.loads(line) for line in raw.splitlines()]
+    assert len(rows) == 4
+    cuts = {}
+    for row in rows:
+        event, = [event for event in row["trace"] if event["kind"] == "summary"]
+        assert event["turn"] == 8 and 0 < event["quote_tokens"] <= 512
+        cuts[row["task"], row["variant"]] = event
+    early = cuts["release-early-log", "summary-recent"]
+    late = cuts["release-late-log", "summary-recent"]
+    assert early["kept_messages"] == 14 and late["kept_messages"] == 2
+    for task in ("release-early-log", "release-late-log"):
+        assert cuts[task, "summary-quotes"]["kept_messages"] == 12
+        assert cuts[task, "summary-recent"]["kept_tokens"] <= 6000
+    assert cuts["release-late-log", "summary-quotes"]["kept_tokens"] > 6000
+    assert context_pairs(rows)["summary-recent"]["matched"] == 2
+    report = (folder / "report.md").read_text(encoding="utf8")
+    assert "summary-quotes → summary-recent" in report and "保留消息数" in report
 
 
 def test_offline_context_suite_covers_manual_auto_and_preview(tmp_path):

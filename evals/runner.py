@@ -20,7 +20,10 @@ from evals.workspace import build_registry
 # 每个组名对应一种 Agent 配置。相邻两组只改变一个开关，方便比较它的作用。
 VARIANTS = ("base", "planning", "full", "auto", "enhanced")
 QUOTE_VARIANTS = {"summary": "summary-quotes", "automatic": "automatic-quotes"}
-CONTEXT_VARIANTS = ("intact", "trim", *QUOTE_VARIANTS, *QUOTE_VARIANTS.values())
+# 第二次对照沿用原话组，只有 -recent 改用 Token 选择近期交互。
+RECENT_VARIANTS = {"summary-quotes": "summary-recent", "automatic-quotes": "automatic-recent"}
+WITH_QUOTES = (*QUOTE_VARIANTS.values(), *RECENT_VARIANTS.values())
+CONTEXT_VARIANTS = ("intact", "trim", *QUOTE_VARIANTS, *WITH_QUOTES)
 
 
 async def run_dialogue(agent: Agent, task: Task, variant: str) -> str:
@@ -39,7 +42,7 @@ async def run_dialogue(agent: Agent, task: Task, variant: str) -> str:
                 step.data["ack"] = step.data["ack_kind"] == "ok"
                 if exchange.compact:
                     # 同一轮结束后再分组。完整历史不处理，自动组由主循环自己判断。
-                    if variant in ("summary", "summary-quotes"):
+                    if variant.startswith("summary"):
                         await agent.summarize_history()
                     elif variant == "trim":
                         before = len(agent.messages)
@@ -76,9 +79,11 @@ async def run_trial(
             task.prepare(workspace)
             local = replace(settings, working_dir=workspace, auto_approve=True, mcp_servers={})
             if task.history:
-                local.auto_compact = variant in ("automatic", "automatic-quotes")
-                # 保留原实验组的行为，只有显式选择原话组才开启新策略。
-                if variant not in QUOTE_VARIANTS.values():
+                local.auto_compact = variant.startswith("automatic")
+                # 旧分组仍按清单里的消息条数切分，避免修改运行时默认值后改变历史基线。
+                if variant not in RECENT_VARIANTS.values():
+                    local.compact_recent_tokens = 0
+                if variant not in WITH_QUOTES:
                     local.compact_user_tokens = 0
 
             # 第 4 步，按组名配置 Agent。planning 在 base 上提供 TodoWrite，

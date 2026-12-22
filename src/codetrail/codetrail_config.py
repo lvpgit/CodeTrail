@@ -73,6 +73,7 @@ class CodeTrailConfig:
     verifier_max_tokens: int | None = None
     verifier_retry_max_tokens: int | None = None
     compact_keep_recent: int | None = None
+    compact_recent_tokens: int | None = None
     compact_user_tokens: int | None = None
     memory_top_k: int | None = None
     memory_max_tokens: int | None = None

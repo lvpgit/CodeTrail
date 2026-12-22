@@ -31,7 +31,8 @@ from tests.unit.test_history_compaction import text_reply, tool_call, tool_resul
 def agent(settings, mock_registry, monkeypatch):
     monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **k: "system")
     settings.summary_max_tokens = 128
-    settings.compact_keep_recent = 6  # 固定旧边界场景；默认 12 的行为另有用例。
+    settings.compact_recent_tokens = 0  # 本组按消息条数验证旧切分边界。
+    settings.compact_keep_recent = 6
     instance = Agent(settings, mock_registry)
     instance.messages = [
         item for index in range(5)

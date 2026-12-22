@@ -1,0 +1,43 @@
+{
+  "kind": "answer",
+  "files": {},
+  "expected": {
+    "service": "atlas",
+    "version": "2.4.2",
+    "region": "eu-central",
+    "batch": 25,
+    "rollback": "2.3.9"
+  },
+  "history": [
+    {
+      "prompt": "准备发布服务 atlas，初始版本为 2.4.1，区域为 eu-west。"
+    },
+    {
+      "prompt": "发布批次先设为 10，单位是百分比。"
+    },
+    {
+      "prompt": "如果发布失败，回滚到版本 2.3.9。"
+    },
+    {
+      "prompt": "修正发布版本为 2.4.2，回滚版本不变。"
+    },
+    {
+      "prompt": "灰度批次从 10 调整为 25。"
+    },
+    {
+      "prompt": "发布区域改成 eu-central，其他选项不变。"
+    },
+    {
+      "prompt": "检查这次构建的日志。后面的发布单只需要发布参数。",
+      "read_log": true
+    },
+    {
+      "prompt": "等待最终确认，暂时不要生成发布单。",
+      "compact": true
+    }
+  ],
+  "prompt": "提交最终发布单。只回复 JSON 对象，字段为 service、version、region、batch、rollback。batch 用整数，其余用字符串。",
+  "log": {
+    "lines": 850
+  }
+}

@@ -37,13 +37,14 @@ DEFAULT_TIMEOUT: int = 600
 # 这些整数配置共用环境变量、JSON、终端命令的校验和覆盖规则。
 CONTEXT_INT_FIELDS = (
     "context_budget", "summary_max_tokens", "verifier_max_tokens", "verifier_retry_max_tokens",
-    "compact_keep_recent", "compact_user_tokens", "memory_top_k", "memory_max_tokens",
+    "compact_keep_recent", "compact_recent_tokens", "compact_user_tokens",
+    "memory_top_k", "memory_max_tokens",
 )
 
 
 def validate_context_int(key: str, value: int) -> None:
-    """拒绝无效的上下文配置，只允许原话预算用 0 关闭。"""
-    minimum = 0 if key == "compact_user_tokens" else 1
+    """校验整数配置，近期原文和用户原话的 Token 预算都可以用 0 关闭。"""
+    minimum = 0 if key in {"compact_recent_tokens", "compact_user_tokens"} else 1
     if type(value) is not int or value < minimum:
         requirement = "a positive integer" if minimum else "a non-negative integer"
         raise ValueError(f"{key} must be {requirement}")
@@ -76,7 +77,8 @@ class Settings:
     summary_max_tokens: int = DEFAULT_SUMMARY_MAX_TOKENS
     verifier_max_tokens: int = DEFAULT_VERIFIER_MAX_TOKENS
     verifier_retry_max_tokens: int = DEFAULT_VERIFIER_RETRY_MAX_TOKENS
-    # 保留近期完整交互的消息条数软目标，不是用户对话轮数。
+    # 摘要时从最新交互往前保留原文。设为 0 时改用下面的消息条数目标。
+    compact_recent_tokens: int = 6000
     compact_keep_recent: int = 12
     # 从已摘要的交互中保留少量原话，含发送时的说明文字和消息开销。
     compact_user_tokens: int = 512

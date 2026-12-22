@@ -36,10 +36,15 @@ def test_quote_budget_default_env_and_command(monkeypatch, tmp_path):
 
 
 def test_retention_default_and_env(monkeypatch):
+    """检查近期原文的默认目标和旧条数配置可以分别调整。"""
     monkeypatch.delenv("CODETRAIL_COMPACT_KEEP_RECENT", raising=False)
+    monkeypatch.delenv("CODETRAIL_COMPACT_RECENT_TOKENS", raising=False)
+    assert Settings.from_env().compact_recent_tokens == 6000
     assert Settings().compact_keep_recent == 12
     assert Settings.from_env().compact_keep_recent == 12
     monkeypatch.setenv("CODETRAIL_COMPACT_KEEP_RECENT", "20")
+    monkeypatch.setenv("CODETRAIL_COMPACT_RECENT_TOKENS", "2048")
+    assert Settings.from_env().compact_recent_tokens == 2048
     assert Settings.from_env().compact_keep_recent == 20
 
 
@@ -61,9 +66,11 @@ def test_env_and_json_precedence(monkeypatch, tmp_path):
     set_config_value("context_budget", "30000", working_dir=tmp_path)
     set_config_value("auto_compact", "false", working_dir=tmp_path)
     set_config_value("compact_keep_recent", "18", working_dir=tmp_path)
+    set_config_value("compact_recent_tokens", "0", working_dir=tmp_path)
     cfg = CodeTrailConfig.load(tmp_path)
     cfg.apply_to(settings)
     assert settings.compact_keep_recent == 18
+    assert settings.compact_recent_tokens == 0
     assert (settings.auto_compact, settings.context_budget, settings.summary_max_tokens) == (
         False, 30000, 1000,
     )
@@ -72,7 +79,7 @@ def test_env_and_json_precedence(monkeypatch, tmp_path):
 @pytest.mark.parametrize("key,value", [
     ("auto_compact", "maybe"), ("context_budget", "0"), ("summary_max_tokens", "-1"),
     ("compact_keep_recent", "0"), ("compact_keep_recent", "1.5"),
-    ("compact_user_tokens", "-1"),
+    ("compact_user_tokens", "-1"), ("compact_recent_tokens", "-1"),
     ("verifier_max_tokens", "0"), ("verifier_retry_max_tokens", "-1"),
 ])
 def test_invalid_env_fails(monkeypatch, key, value):
@@ -86,6 +93,7 @@ def test_invalid_env_fails(monkeypatch, key, value):
     ("context_budget", True), ("summary_max_tokens", -1), ("summary_max_tokens", 1.5),
     ("compact_keep_recent", 0), ("compact_keep_recent", True), ("compact_keep_recent", 1.5),
     ("compact_user_tokens", -1), ("compact_user_tokens", False), ("compact_user_tokens", 1.5),
+    ("compact_recent_tokens", -1), ("compact_recent_tokens", True), ("compact_recent_tokens", 1.2),
     ("verifier_max_tokens", False), ("verifier_retry_max_tokens", 0),
 ])
 def test_invalid_json_and_command_values_fail_without_writing(tmp_path, key, value):

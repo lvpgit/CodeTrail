@@ -34,7 +34,8 @@ def timeline(root: Span, tool_names: list[str], turn: int | None = None) -> list
                 "max_tokens", "input_tokens", "output_tokens", "cache_read_input_tokens",
                 "cache_creation_input_tokens",
                 "estimated_input", "mode", "target", "before", "after",
-                "removed", "quote_count", "quote_tokens", "ack", "ack_kind", "full_log",
+                "removed", "kept_messages", "kept_tokens", "quote_count", "quote_tokens",
+                "ack", "ack_kind", "full_log",
             ):
                 if key in step.data:
                     event[key] = step.data[key]

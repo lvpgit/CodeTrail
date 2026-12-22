@@ -3,7 +3,7 @@
 from collections import defaultdict
 
 from evals.metrics import LIVE_CONTEXT_UNIT
-from evals.runner import QUOTE_VARIANTS
+from evals.runner import QUOTE_VARIANTS, RECENT_VARIANTS
 
 
 def context_pairs(rows: list[dict]) -> dict:
@@ -12,7 +12,11 @@ def context_pairs(rows: list[dict]) -> dict:
     for row in rows:
         by_trial[row["code"], row["repeat"]][row["variant"]] = row
     result = {}
-    for reference, variant in (("intact", "trim"), ("intact", "summary"), *QUOTE_VARIANTS.items()):
+    comparisons = (
+        ("intact", "trim"), ("intact", "summary"),
+        *QUOTE_VARIANTS.items(), *RECENT_VARIANTS.items(),
+    )
+    for reference, variant in comparisons:
         matched = excluded = baseline = other = 0
         for group in by_trial.values():
             if variant not in group or reference not in group:
@@ -96,7 +100,7 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
         "## 上下文专项", "",
         f"总预算 {meta['context_budget']:,}，主请求输出预留 {meta['max_tokens']:,}，"
         f"摘要输出预留 {meta['summary_max_tokens']:,}，"
-        f"近期目标 {meta['compact_keep_recent']} 条消息。"
+        f"按条数保留时目标为 {meta['compact_keep_recent']} 条消息。"
         "轮数上限按每条用户输入计算，限时覆盖整道题。", "",
         "intact 保留全部历史，trim 在指定轮次裁剪，summary 在相同位置生成摘要。"
         "automatic 仅在超预算时由 Agent 处理。压力题只比较能否继续，超限计入失败。", "",
@@ -106,7 +110,27 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
         "**仅供离线校准。** 回复、摘要和交付物由脚本提供，估算只计请求输入。"
         "不能据此判断真实模型是否记住了要求或实际节省了多少费用。", "",
     ]
-    if meta.get("compact_user_tokens"):
+    if meta.get("compact_recent_tokens"):
+        lines += [
+            f"-quotes 按消息条数保留近期原文，-recent 按 {meta['compact_recent_tokens']:,} 个估算 "
+            f"Token 保留。两组的早期用户原话上限均为 {meta['compact_user_tokens']} 个估算 Token。"
+            "最新交互始终保留，可能单独超过近期目标。无后缀的组关闭原话并使用条数目标。", "",
+            "### 摘要后留下了多少原文", "",
+            "每行对应一次成功摘要。只统计保留的原始消息，包含工具调用和结果，"
+            "不含摘要、额外原话或输出预留。没有触发摘要的会话不列出。", "",
+            "| 题目 | 组别 | 次数 | 用户轮次 | 移入摘要的消息数 | 保留消息数 | 原文估算 Token |",
+            "|---|---|---:|---:|---:|---:|---:|",
+        ]
+        for row in rows:
+            for event in row["trace"]:
+                if event["kind"] == "summary" and "kept_tokens" in event:
+                    lines.append(
+                        f"| {row['task']}.json | {row['variant']} | {row['repeat']} | "
+                        f"{event['turn']} | {event['removed']} | {event['kept_messages']} | "
+                        f"{event['kept_tokens']:,} |"
+                    )
+        lines.append("")
+    elif meta.get("compact_user_tokens"):
         lines += [
             f"带 -quotes 的组允许保留最多 {meta['compact_user_tokens']} 个估算 Token 的用户原话。"
             "对照组关闭原话。没有触发摘要时，两组走相同流程。", "",

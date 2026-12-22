@@ -173,7 +173,7 @@ async def test_subagent_steps_belong_to_task(repl):
 
 @pytest.mark.parametrize("manual", [False, True])
 async def test_summary_and_budget(repl, settings, manual):
-    settings.compact_keep_recent = 2
+    settings.compact_recent_tokens = 600
     settings.summary_max_tokens = 128
     repl.agent.messages = [
         item for _ in range(4)
@@ -189,6 +189,8 @@ async def test_summary_and_budget(repl, settings, manual):
     summary, = [s for s in root["children"] if s["kind"] == "summary"]
     assert summary["data"]["mode"] == ("manual" if manual else "auto")
     assert summary["data"]["before"] > summary["data"]["after"]
+    assert 0 < summary["data"]["kept_tokens"] <= settings.compact_recent_tokens
+    assert summary["data"]["kept_messages"] == (2 if manual else 3)
     assert summary["children"][0]["data"]["role"] == "summary"
     repl._handle_command("/trace")
     output = repl.console.file.getvalue()

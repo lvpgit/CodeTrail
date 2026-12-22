@@ -18,7 +18,7 @@ from evals.datasets import MANIFESTS, Case, select_cases
 from evals.failures import FailureCase
 from evals.replay import EXPECTED_FAILURES, load_replay_files
 from evals.report import write_report
-from evals.runner import CONTEXT_VARIANTS, QUOTE_VARIANTS, VARIANTS, run_trial
+from evals.runner import CONTEXT_VARIANTS, RECENT_VARIANTS, VARIANTS, WITH_QUOTES, run_trial
 
 HERE = Path(__file__).parent
 
@@ -45,6 +45,9 @@ def parser_for() -> argparse.ArgumentParser:
     group.add_argument("--compare", action="store_true", help="默认题库跑三组，专项题库按清单配对")
     group.add_argument(
         "--compare-quotes", action="store_true", help="同题对照摘要后是否保留用户原话",
+    )
+    group.add_argument(
+        "--compare-recent", action="store_true", help="保留用户原话，比较按条数和按 Token 留原文",
     )
     group.add_argument(
         "--compare-verification", action="store_true", help="只选 Python 题，对比 full 和 enhanced",
@@ -85,7 +88,10 @@ def load_settings(args: argparse.Namespace) -> Settings:
     settings.max_turns = args.max_turns
     # 只有多轮专项固定预算，独立验证器和原有题库沿用各自配置。
     config = getattr(args, "context_settings", {})
-    for key in ("context_budget", "max_tokens", "summary_max_tokens", "compact_keep_recent"):
+    for key in (
+        "context_budget", "max_tokens", "summary_max_tokens",
+        "compact_keep_recent", "compact_recent_tokens", "compact_user_tokens",
+    ):
         if key in config:
             setattr(settings, key, config[key])
     settings.validate_context_settings()
@@ -153,9 +159,11 @@ async def run_suite(args: argparse.Namespace, settings: Settings, cases: list[Ca
     if args.dataset:
         meta["manifest_sha256"] = hashlib.sha256(MANIFESTS[args.dataset].read_bytes()).hexdigest()
     if cases[0].task.history:
-        with_quotes = any(v in QUOTE_VARIANTS.values() for v in meta["variants"])
+        with_quotes = any(v in WITH_QUOTES for v in meta["variants"])
+        with_recent = any(v in RECENT_VARIANTS.values() for v in meta["variants"])
         meta.update(
             compact_keep_recent=settings.compact_keep_recent,
+            compact_recent_tokens=settings.compact_recent_tokens if with_recent else 0,
             summary_max_tokens=settings.summary_max_tokens,
             compact_user_tokens=settings.compact_user_tokens if with_quotes else 0,
         )
@@ -266,9 +274,11 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("代码题需要当前 Python 环境提供 pytest")
     try:
         settings = load_settings(args)
-        with_quotes = args.compare_quotes or args.variant in QUOTE_VARIANTS.values()
-        if with_quotes and not settings.compact_user_tokens:
+        variants = {v for case in selected for v in case.variants}
+        if variants.intersection(WITH_QUOTES) and not settings.compact_user_tokens:
             raise ValueError("原话实验组需要 compact_user_tokens 大于 0")
+        if variants.intersection(RECENT_VARIANTS.values()) and not settings.compact_recent_tokens:
+            raise ValueError("近期原文实验组需要 compact_recent_tokens 大于 0")
     except ValueError as exc:
         parser.error(str(exc))
     return asyncio.run(run_suite(args, settings, selected))

@@ -168,7 +168,11 @@ codetrail --help
 
 每次主模型请求前，CodeTrail 都会估算系统提示词、历史、工具定义和输出预留占用的空间。超出预算时，可以把较早的完整交互合并成摘要，或只在本次请求里发送长工具输出的首尾预览。压缩时会保留工具调用与对应结果的配对关系。
 
-输入 `/compact` 可手动生成摘要。压缩后，模型能看到**历史摘要 + 少量早期用户原话 + 近期对话 + 当前请求**。程序优先保留较新的完整原话，跳过工具返回的日志和程序附加的 Skill 指南。后来的更正和当前请求优先。选取原话在本地完成，无需额外调用模型。
+输入 `/compact` 可手动生成摘要。压缩后，模型能看到**历史摘要 + 少量早期用户原话 + 近期对话 + 当前请求**。
+
+**保留哪些近期对话？** 需要摘要时，从最新一轮往前累计原文大小，默认目标为 6,000 个估算 Token。每轮包含用户输入、助手回复以及中间的工具调用和结果。放不下某一轮时，该轮和更早的对话一起进入摘要。最新一轮始终保留。若原文都在目标内，手动压缩会跳过。自动压缩还会检查整次请求能否放下，必要时再减少保留的轮数。
+
+**怎样保留早期要求？** 程序从移入摘要的对话中优先保留较新的完整用户原话，跳过工具返回的日志和程序附加的 Skill 指南。后来的更正和当前请求优先。选取原话在本地完成，无需额外调用模型。
 
 摘要和选中的原话随会话保存，`/history all` 可查看保留内容。未保留的旧消息无法从快照找回。原话占用剩余预算，空间紧张时会少发或不发。用 `/config set compact_user_tokens 0` 可以关闭。
 
@@ -244,7 +248,8 @@ python -m codetrail --config mcp.http.example.json
 | `auto_compact` | `true` | 超预算时自动尝试摘要或工具输出预览 |
 | `context_budget` | 32000 | 单次请求的估算总预算，包含输出预留 |
 | `summary_max_tokens` | 8192 | 单次摘要请求的输出上限 |
-| `compact_keep_recent` | 12 | 尽量保留的原始消息条数，实际按完整交互划分 |
+| `compact_recent_tokens` | 6000 | 生成摘要时，近期完整交互的估算 Token 目标。设为 0 切回按条数保留 |
+| `compact_keep_recent` | 12 | 只有 `compact_recent_tokens=0` 时使用，按消息条数选择完整交互 |
 | `compact_user_tokens` | 512 | 已摘要的用户原话及说明最多占用的估算 Token 数，0 关闭 |
 | `memory_top_k` | 5 | 一次检索最多交给模型的记忆条数 |
 | `memory_max_tokens` | 1000 | 记忆片段可占用的估算 Token 上限 |
@@ -350,6 +355,14 @@ python -m evals.run --dataset context-v1 --pilot --concurrency 3
 ```
 
 原分组保持关闭原话的基线。加 `--compare-quotes` 可比较同一道题开启和关闭原话的表现，4 道试跑题共 8 次会话。固定压缩点比较 `summary` 和 `summary-quotes`，自动触发比较 `automatic` 和 `automatic-quotes`。在 `results.jsonl` 的摘要事件中，`quote_count` 和 `quote_tokens` 分别记录压缩时保留的原话条数和估算开销。
+
+用 `--compare-recent` 比较按条数和按 Token 保留近期对话。两组都开启早期原话。下面两道题要求根据多次更正填写发布单，只改变读取日志的时机。先读日志再更正参数的 [release-early-log.json](evals/datasets/context-recent/tasks/release-early-log.json) 检查能否多留短问答。临近提交才读日志的 [release-late-log.json](evals/datasets/context-recent/tasks/release-late-log.json) 检查长日志是否进入摘要。
+
+```powershell
+python -m evals.run --dataset context-recent --pilot --compare-recent
+```
+
+报告会列出每次摘要后保留的消息数和原文估算 Token，对应 `results.jsonl` 中的 `kept_messages` 和 `kept_tokens`。衡量整段对话的成本还需计入生成摘要的请求。
 
 先看 `report.md` 的“失败定位”。例如中间轮要求只回复 `OK`，模型却补充了解释，即使最终 JSON 正确，完整任务仍会失败。JSON 无法解析时不显示字段得分。解析出对象后，报告区分缺字段、类型错误、值错误和额外字段。详细类别保存在 `results.jsonl` 的 `trace[].ack_kind` 和 `context.json_issues`。
 

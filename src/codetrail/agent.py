@@ -24,11 +24,13 @@ from codetrail.compaction import (
     SUMMARY_PROMPT,
     ContextBudgetError,
     estimate_context,
+    estimate_message_tokens,
     fit_tool_results,
     older_user_inputs,
     quote_message,
     select_user_quotes,
     summary_messages,
+    token_retention_starts,
     with_summary,
 )
 from codetrail.config import Settings
@@ -837,6 +839,14 @@ class Agent:
         )
         return [quote_message(quotes), *messages] if quotes else messages
 
+    def _retention_starts(self, keep_recent: int | None = None) -> list[int]:
+        """为手动和自动摘要选择同一组切分点，显式传入条数时沿用按条数保留的规则。"""
+        if keep_recent is not None:
+            return retention_starts(self.messages, keep_recent)
+        if self.settings.compact_recent_tokens:
+            return token_retention_starts(self.messages, self.settings.compact_recent_tokens)
+        return retention_starts(self.messages, self.settings.compact_keep_recent)
+
     async def _prepare_context(
         self, system: str, tools: list[dict],
     ) -> tuple[str, list[dict[str, Any]]]:
@@ -859,7 +869,7 @@ class Agent:
                 f"Estimated context {estimate} exceeds budget {budget}; "
                 "use /compact or increase context_budget."
             )
-        starts = retention_starts(self.messages, self.settings.compact_keep_recent)
+        starts = self._retention_starts()
         # 从第 0 条开始会保留全部消息，超预算时至少需要摘要一次旧交互。
         starts = [start for start in starts if start > 0]
         # 当前交互无法再按用户输入切分。若仅靠预览就够用，免去一次摘要请求。
@@ -894,7 +904,8 @@ class Agent:
     ) -> bool:
         """用一次模型请求总结旧消息，成功后保留新摘要、少量原话和近期消息。
 
-        keep_recent 指定近期消息保留目标，省略时读取 compact_keep_recent 配置。
+        默认按 compact_recent_tokens 保留原文，设为 0 时用 compact_keep_recent 条消息。
+        显式传入 keep_recent 可临时指定本次按条数保留。
         先按完整交互选出近期消息，再把其余旧消息与已有摘要一起交给当前模型总结。
         摘要请求不提供工具；响应完整、正文非空且上下文变小后，才替换内存状态。
         require_budget=True 时还要求压缩结果满足总预算，自动摘要使用这个选项。
@@ -904,9 +915,7 @@ class Agent:
         本函数不写数据库；由 UI 在手动摘要成功后或用户任务正常返回后保存。
         """
         self.settings.validate_context_settings()
-        if keep_recent is None:
-            keep_recent = self.settings.compact_keep_recent
-        starts = retention_starts(self.messages, keep_recent)
+        starts = self._retention_starts(keep_recent)
         if not starts or starts[0] == 0:
             return False
         if system is None:
@@ -1033,6 +1042,7 @@ class Agent:
         after += cost
         annotate(
             removed=removed, before=before, after=after,
+            kept_messages=len(retained), kept_tokens=estimate_message_tokens(retained),
             quote_count=len(quotes), quote_tokens=cost,
         )
         if self.callbacks.on_compaction:

@@ -1,0 +1,22 @@
+{
+  "version": "context-recent",
+  "repeat": 1,
+  "max_turns": 10,
+  "timeout": 300,
+  "context": {
+    "context_budget": 32000,
+    "max_tokens": 8192,
+    "summary_max_tokens": 8192,
+    "compact_keep_recent": 12,
+    "compact_recent_tokens": 6000,
+    "compact_user_tokens": 512
+  },
+  "pilot": ["R01", "R02"],
+  "tracks": {
+    "retention": {"variants": ["summary", "summary-quotes", "summary-recent"]}
+  },
+  "cases": [
+    {"code": "R01", "track": "retention", "path": "tasks/release-early-log.json", "role": "pilot"},
+    {"code": "R02", "track": "retention", "path": "tasks/release-late-log.json", "role": "pilot"}
+  ]
+}

@@ -86,6 +86,7 @@ def test_restore_validates_before_replacing_and_isolates_subagents(settings):
 @pytest.mark.parametrize("manual", [False, True])
 async def test_plan_survives_compaction_without_replaying_old_tool(settings, monkeypatch, manual):
     monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **k: "system")
+    settings.compact_recent_tokens = 0
     settings.compact_keep_recent = 2
     settings.summary_max_tokens = 128
     agent = Agent(settings, create_tool_registry())
