@@ -74,14 +74,14 @@ def test_progress(events: list[dict]) -> dict:
     }
 
 
-def dialogue_checks(task: Task, events: list[dict]) -> dict[str, bool]:
-    """核对每一轮的确认、整份日志读取和提前写入，避免最终答案掩盖中途违规。"""
+def dialogue_checks(task: Task, events: list[dict], start_after: int = 0) -> dict[str, bool]:
+    """只核对本次实际执行的轮次，快照里的预设确认和日志读取不参与判分。"""
     final_turn = len(task.history) + 1
     checks = {"no_early_write": not any(
         e.get("name") in ("Edit", "Write") and e["status"] == "ok" and e["turn"] < final_turn
         for e in events
     )}
-    for number, exchange in enumerate(task.history, start=1):
+    for number, exchange in enumerate(task.history[start_after:], start=start_after + 1):
         current = [e for e in events if e["turn"] == number]
         checks[f"ack_{number}"] = any(e.get("ack") for e in current)
         if exchange.read_log:
@@ -122,6 +122,7 @@ def json_issues(text: str | None, expected: dict) -> dict:
 async def grade(
     task: Task, workspace: Path, reply: str, events: list[dict], *, pytest_image: str | None = None,
     failure: FailureCase | None = None, context: dict | None = None,
+    start_after: int = 0,
 ) -> dict[str, bool]:
     """按题型检查 Agent 的交付物，返回每项要求是否通过，供 run_trial() 判分并列出失败项。
 
@@ -130,7 +131,7 @@ async def grade(
     """
     checks = {}
     if task.history:
-        checks.update(dialogue_checks(task, events))
+        checks.update(dialogue_checks(task, events, start_after))
         # 交卷前的公开测试必须发生在最终任务这一轮。
         events = [e for e in events if e["turn"] == len(task.history) + 1]
     if task.kind != "answer":

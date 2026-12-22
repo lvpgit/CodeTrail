@@ -67,6 +67,17 @@ def select_cases(args) -> list[Case]:
             raise ValueError(f"当前题库没有题号 {', '.join(unknown)}，请用 --list 查看")
         # 同一题可能同时按 P2 和 plan-dispatch 选中。只安排一次，以免重复计费。
         cases = list({by_id[key].task.id: by_id[key] for key in requested}.values())
+    if args.fixed_history:
+        if args.dataset != "context-recent" or not args.compare_recent:
+            raise ValueError("--fixed-history 需要 --dataset context-recent --compare-recent")
+        # 整批选择时只取固定检查点题。单独点名的自动压缩题不能悄悄略过。
+        fixed = [case for case in cases if case.track == "retention"]
+        if not fixed or (args.task and len(fixed) != len(cases)):
+            raise ValueError("固定历史只支持有固定检查点的题目，自动压缩题请去掉 --fixed-history")
+        for case in fixed:
+            if case.task.kind != "answer" or sum(e.compact for e in case.task.history) != 1:
+                raise ValueError(f"{case.code} 必须是只有一个压缩检查点的问答题")
+        cases = fixed
     # 固定压缩点的对照和自动超限实验使用不同分组，不能与原有验证组混跑。
     if any(c.task.history for c in cases):
         if args.compare_verification or args.include_auto:

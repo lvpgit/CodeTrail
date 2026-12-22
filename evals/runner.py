@@ -11,6 +11,7 @@ from codetrail.compaction import ContextBudgetError
 from codetrail.config import Settings
 from codetrail.tracing import annotate, span
 from evals.failures import FailureCase
+from evals.fixed_history import FixedHistory
 from evals.graders import classify_ack, classify_reply, grade
 from evals.metrics import context_metrics, outcomes, timeline, trial_metrics
 from evals.replay import ReplayClient
@@ -26,9 +27,18 @@ WITH_QUOTES = (*QUOTE_VARIANTS.values(), *RECENT_VARIANTS.values())
 CONTEXT_VARIANTS = ("intact", "trim", *QUOTE_VARIANTS, *WITH_QUOTES)
 
 
-async def run_dialogue(agent: Agent, task: Task, variant: str) -> str:
-    """让同一个 Agent 按顺序接收用户输入，返回最终答复，未正常结束时停止追加新任务。"""
-    for number, exchange in enumerate((*task.history, None), start=1):
+async def run_dialogue(
+    agent: Agent, task: Task, variant: str, fixed: FixedHistory | None = None,
+) -> str:
+    """从头或从指定快照开始多轮对话，返回最终答复，未正常结束时停止追加新任务。"""
+    start_after = 0
+    if fixed:
+        # restore_state 会复制数据。两组只共用起点，不会把某一组的新摘要写回快照。
+        agent.restore_state(fixed.state)
+        start_after = fixed.turn
+        with span("interaction", number=fixed.turn, fixed_history=True):
+            await agent.summarize_history()
+    for number, exchange in enumerate((*task.history[start_after:], None), start=start_after + 1):
         # 每轮独立标记停止原因，工具和摘要消耗都归入触发它们的用户轮次。
         with span("interaction", number=number) as step:
             # 只把题面视作原话，排除评测器每轮追加的读日志和回复 OK 等提示。
@@ -59,7 +69,7 @@ async def run_trial(
     task: Task, settings: Settings, *, variant: str = "full", live: bool = False,
     repeat: int = 1, timeout: int = 120,
     pytest_image: str | None = None, replay_files: dict[str, str] | None = None,
-    failure: FailureCase | None = None, replay_extra: str = "",
+    failure: FailureCase | None = None, replay_extra: str = "", fixed: FixedHistory | None = None,
 ) -> dict:
     """让指定配置的 Agent 独立完成一道题，返回本次判分、失败原因和执行记录。
 
@@ -72,6 +82,9 @@ async def run_trial(
         "status": "error", "reason": "", "checks": {}, "claimed_done": False,
         "agent_ms": None, "grade_ms": None, "tokens": None, "trace": [],
     }
+    start_after = fixed.turn if fixed else 0
+    if fixed:
+        row["history_sha256"] = fixed.digest
     # 第 3 步，从题目原始文件开始。超时后也要在临时目录清理前保存已经写入的内容。
     with TemporaryDirectory(prefix="codetrail-task-") as folder:
         workspace = Path(folder).resolve()
@@ -94,7 +107,7 @@ async def run_trial(
             agent = Agent(
                 local, build_registry(task, pytest_image, failure, allow_extra=allow_extra),
                 client=None if live else ReplayClient(
-                    task, planning, replay_files, variant, replay_extra,
+                    task, planning, replay_files, variant, replay_extra, start_after=start_after,
                 ),
                 enforce_verification=variant in ("full", "auto", "enhanced") or bool(task.history),
                 require_extra_tests=variant == "enhanced",
@@ -109,7 +122,7 @@ async def run_trial(
                 with span("evaluation") as root:
                     async with asyncio.timeout(timeout):
                         if task.history:
-                            reply = await run_dialogue(agent, task, variant)
+                            reply = await run_dialogue(agent, task, variant, fixed)
                         else:
                             reply = await agent.run(task.request())
             finally:
@@ -119,6 +132,7 @@ async def run_trial(
                 if task.history:
                     row["context"] = context_metrics(
                         row["trace"], live=live, final_turn=len(task.history) + 1,
+                        log_seen=fixed.read_log if fixed else False,
                     )
                 row.update(trial_metrics(row["trace"]))
                 row["stop"] = root.status
@@ -148,6 +162,7 @@ async def run_trial(
                 checks = await grade(
                     task, workspace, reply, row["trace"],
                     pytest_image=pytest_image, failure=failure, context=row.get("context"),
+                    start_after=start_after,
                 )
             row["grade_ms"] = round((perf_counter() - start) * 1000, 2)
             checks["end_turn"] = root.status == "end_turn"

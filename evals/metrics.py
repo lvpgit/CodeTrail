@@ -36,7 +36,7 @@ def timeline(root: Span, tool_names: list[str], turn: int | None = None) -> list
                 "estimated_input", "mode", "target", "before", "after",
                 "older_tokens", "candidate_tokens",
                 "removed", "kept_messages", "kept_tokens", "quote_count", "quote_tokens",
-                "ack", "ack_kind", "full_log",
+                "ack", "ack_kind", "full_log", "fixed_history",
             ):
                 if key in step.data:
                     event[key] = step.data[key]
@@ -45,11 +45,12 @@ def timeline(root: Span, tool_names: list[str], turn: int | None = None) -> list
     return events
 
 
-def context_metrics(events: list[dict], *, live: bool, final_turn: int | None = None) -> dict:
+def context_metrics(
+    events: list[dict], *, live: bool, final_turn: int | None = None, log_seen: bool = False,
+) -> dict:
     """统计每轮模型用量、摘要开销和交卷时的日志补读次数，帮助解释压缩后的实际成本。"""
     turns = []
     cumulative = 0
-    log_seen = False
     rereads = None
     for event in events:
         kind = event["kind"]
@@ -86,7 +87,7 @@ def context_metrics(events: list[dict], *, live: bool, final_turn: int | None = 
             turn["trims"] += 1
         elif kind == "tool" and event["name"] == "Read":
             turn["reads"] += 1
-            # full_log 只在成功读取 build.log 时出现。指定行号的局部读取也算补读。
+            # full_log 只在成功读取 build.log 时出现。快照已有日志时，交卷轮局部读取也算补读。
             if "full_log" in event:
                 if rereads is None:
                     log_seen = True

@@ -23,7 +23,9 @@ def context_pairs(rows: list[dict]) -> dict:
             if variant not in group or reference not in group:
                 continue
             left, right = group[reference], group[variant]
-            if any(r["status"] != "passed" or r["context"]["total"] is None for r in (left, right)):
+            if left.get("history_sha256") != right.get("history_sha256") or any(
+                r["status"] != "passed" or r["context"]["total"] is None for r in (left, right)
+            ):
                 excluded += 1
                 continue
             baseline += left["context"]["total"]
@@ -168,10 +170,49 @@ def failure_table(rows: list[dict]) -> list[str]:
     return lines
 
 
+def fixed_history_table(rows: list[dict]) -> list[str]:
+    """单列检查点后的交付质量和日志补读，让字段正确性与中间确认分别可见。"""
+    lines = [
+        "### 固定历史对照", "",
+        "同题两组从相同的预设对话和真实日志读取结果开始。前段不调用模型、不计分，"
+        "只统计压缩检查及后续请求。两组的 history_sha256 可在 results.jsonl 中核对。", "",
+        "字段分母只含可直接解析为 JSON 对象的交卷。补读次数只统计交卷轮。"
+        "严格通过还要求检查点后的中间确认和指定读取符合要求。", "",
+        "| 组别 | 尝试 | 严格通过 | 最终 JSON 全对 | 可解析对象 | 正确字段 | 交卷补读次数 |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row["variant"]].append(row)
+    for variant, group in groups.items():
+        parsed = []
+        rereads = []
+        for row in group:
+            context = row.get("context", {})
+            issues = context.get("json_issues")
+            if issues is not None and "format" not in issues:
+                parsed.append(row)
+            if context.get("final_log_rereads") is not None:
+                rereads.append(context["final_log_rereads"])
+        fields = [
+            ok for row in parsed for key, ok in row["checks"].items() if key.startswith("field_")
+        ]
+        score = f"{sum(fields)}/{len(fields)}" if fields else "—"
+        count = sum(rereads) if rereads else "—"
+        passed = sum(row["status"] == "passed" for row in group)
+        correct = sum(row["functional_passed"] is True for row in group)
+        lines.append(
+            f"| {variant} | {len(group)} | {passed} | {correct} | "
+            f"{len(parsed)} | {score} | {count} |"
+        )
+    return [*lines, ""]
+
+
 def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
     """把预算、逐轮用量、关键字段和停止原因写入专项报告，避免用提前停止的低消耗算收益。"""
     live = meta["mode"] == "live"
     unit = "完整输入加输出 Token" if live else "估算输入 Token"
+    fixed = bool(meta.get("fixed_history"))
     pairs = context_pairs(rows)
     summary["context"] = {
         "unit": LIVE_CONTEXT_UNIT if live else "estimated_input", "pairs": pairs,
@@ -181,15 +222,20 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
         f"总预算 {meta['context_budget']:,}，主请求输出预留 {meta['max_tokens']:,}，"
         f"摘要输出预留 {meta['summary_max_tokens']:,}，"
         f"按条数保留时目标为 {meta['compact_keep_recent']} 条消息。"
-        "轮数上限按每条用户输入计算，限时覆盖整道题。", "",
-        "intact 保留全部历史，trim 在指定轮次裁剪，summary 在相同位置生成摘要。"
-        "automatic 仅在超预算时由 Agent 处理。压力题只比较能否继续，超限计入失败。", "",
+        "轮数上限按每条用户输入计算。", "",
         "本节累计主模型和摘要的全部输入与输出，输入含缓存读取和写入。"
         "减少比例只衡量 Token 数量，费用需按各类用量分别计算。"
         if live else
         "**仅供离线校准。** 回复、摘要和交付物由脚本提供，估算只计请求输入。"
         "不能据此判断真实模型是否记住了要求或实际节省了多少费用。", "",
     ]
+    if fixed:
+        lines += fixed_history_table(rows)
+    else:
+        lines += [
+            "intact 保留全部历史，trim 在指定轮次裁剪，summary 在相同位置生成摘要。"
+            "automatic 仅在超预算时由 Agent 处理。压力题只比较能否继续，超限计入失败。", "",
+        ]
     if meta.get("compact_recent_tokens"):
         lines += [
             f"-quotes 按消息条数保留近期原文，-recent 按 {meta['compact_recent_tokens']:,} 个估算 "
@@ -219,9 +265,11 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
                         for r in rows):
         lines += ["压力题中 intact 触发 context_budget 是预设反例，仍按未交付显示。", ""]
     if pairs:
+        scope = "从同一快照的压缩检查开始计算" if fixed else "统计整段会话"
         lines += [
             "### 同题用量对照", "",
-            f"按题号与重复编号匹配，仅统计两边均完整交付且用量已知的整段会话。单位为{unit}。", "",
+            "按题号与重复编号匹配，只比较两边均完整交付且用量已知的配对。"
+            f"{scope}，单位为{unit}。", "",
             "| 对照 | 有效对数 | 排除对数 | 基线组 | 策略组 | 合计减少比例 |",
             "|---|---:|---:|---:|---:|---:|",
         ]
@@ -238,9 +286,10 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
     lines += recent_table(pairs)
     lines += summary_diagnostics(rows)
     lines += failure_table(rows)
+    start = "首项只计压缩检查，之后逐轮累计" if fixed else "从第一轮起逐轮累计"
     lines += [
         "", "### 每次会话的压缩与验收", "",
-        f"累计值从第一轮起算，每个数对应一次用户输入结束时的{unit}。"
+        f"{start}{unit}。"
         "摘要次数只计成功替换，摘要用量已含在累计值中，包含未采用的摘要请求。"
         "补读指交卷时再次读取前面已读过的 build.log，包括局部读取。"
         "只有能解析为 JSON 对象的交付物才统计字段得分。", "",

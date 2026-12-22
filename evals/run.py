@@ -16,6 +16,7 @@ from codetrail.codetrail_config import CodeTrailConfig
 from codetrail.config import Settings, load_dotenv
 from evals.datasets import MANIFESTS, Case, select_cases
 from evals.failures import FailureCase
+from evals.fixed_history import prepare_history
 from evals.replay import EXPECTED_FAILURES, load_replay_files
 from evals.report import write_report
 from evals.runner import CONTEXT_VARIANTS, RECENT_VARIANTS, VARIANTS, WITH_QUOTES, run_trial
@@ -48,6 +49,10 @@ def parser_for() -> argparse.ArgumentParser:
     )
     group.add_argument(
         "--compare-recent", action="store_true", help="保留用户原话，比较按条数和按 Token 留原文",
+    )
+    parser.add_argument(
+        "--fixed-history", action="store_true",
+        help="近期原文对照只选固定检查点题，共用预设历史，从压缩开始计分和统计用量",
     )
     group.add_argument(
         "--compare-verification", action="store_true", help="只选 Python 题，对比 full 和 enhanced",
@@ -134,6 +139,12 @@ async def run_suite(args: argparse.Namespace, settings: Settings, cases: list[Ca
     """
     # 第 2 步，记录本批实际选中的题目和配置。真实评测不读离线校准答案。
     replay = {} if args.live or not args.dataset else load_replay_files(MANIFESTS[args.dataset])
+    # 每题只生成一份快照。先完成所有本地准备，再开始并发调用模型。
+    histories = {}
+    if args.fixed_history:
+        print("固定历史对照 · 只选固定检查点题 · 从压缩检查开始计分和统计用量")
+        for case in cases:
+            histories[case.task.id] = await prepare_history(case.task, settings)
     now = datetime.now(timezone(timedelta(hours=8)))
     folder = create_report_dir(args.output, now)
     # 把题号和题目文件一起算进摘要，方便事后核对两份报告用的题目和验收条件是否一致。
@@ -158,6 +169,13 @@ async def run_suite(args: argparse.Namespace, settings: Settings, cases: list[Ca
     }
     if args.dataset:
         meta["manifest_sha256"] = hashlib.sha256(MANIFESTS[args.dataset].read_bytes()).hexdigest()
+    if histories:
+        meta["fixed_history"] = {
+            task_id: {
+                "turn": item.turn, "messages": len(item.state.messages), "sha256": item.digest,
+            }
+            for task_id, item in histories.items()
+        }
     if cases[0].task.history:
         with_quotes = any(v in WITH_QUOTES for v in meta["variants"])
         with_recent = any(v in RECENT_VARIANTS.values() for v in meta["variants"])
@@ -194,7 +212,7 @@ async def run_suite(args: argparse.Namespace, settings: Settings, cases: list[Ca
                     task, settings, variant=variant, live=args.live,
                     repeat=repeat, timeout=args.timeout, pytest_image=args.pytest_image,
                     replay_files=sample.get("correct"), replay_extra=sample.get("extra", ""),
-                    failure=FailureCase(folder, name),
+                    failure=FailureCase(folder, name), fixed=histories.get(task.id),
                 )
                 row["trial_index"] = index
                 if case.code:
@@ -243,10 +261,15 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, KeyError, OSError) as exc:
         parser.error(str(exc))
     if args.list:
+        if args.fixed_history:
+            print("固定历史对照 · 只选固定检查点题 · 跳过前段模型调用和评分")
         for case in selected:
             task = case.task
             groups = ",".join(case.variants)
             turns = f" · {len(task.history) + 1} 次输入" if task.history else ""
+            if args.fixed_history:
+                cut = next(i for i, exchange in enumerate(task.history, 1) if exchange.compact)
+                turns = f" · 固定前 {cut} 轮 · 压缩检查后 {len(task.history) + 1 - cut} 次输入"
             print(f"{case.code:2} {task.id:18} {task.kind:8} {groups}{turns} {task.prompt}")
         total = sum(len(c.variants) for c in selected) * args.repeat
         print(f"{len(selected)} 题 · 每组 {args.repeat} 次 · 共 {total} 次执行 · "

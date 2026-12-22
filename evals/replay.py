@@ -82,22 +82,22 @@ class ReplayClient(APIClient):
 
     def __init__(
         self, task: Task, planning: bool, files: dict[str, str] | None = None,
-        variant: str = "full", extra: str = "",
+        variant: str = "full", extra: str = "", *, start_after: int = 0,
     ):
-        """为一次离线答题准备独立的工具调用序列，使用该题配置的实现和补测。"""
+        """为一次离线答题准备工具调用和回复，跳过已经从快照恢复的轮次。"""
         self.usage = TokenUsage()
         self.conversation = bool(task.history)
-        self.steps = iter(self._script(task, planning, files, variant, extra))
+        self.steps = iter(self._script(task, planning, files, variant, extra, start_after))
 
     @staticmethod
     def _script(
         task: Task, planning: bool, files: dict[str, str] | None = None,
-        variant: str = "full", extra: str = "",
+        variant: str = "full", extra: str = "", start_after: int = 0,
     ):
         """按题型和实验组生成工具请求与答复，供主循环按真实调用顺序执行。"""
         # 上下文题先逐轮回复，最后才交卷。摘要请求单独处理，不消耗主任务的回复。
         if task.history:
-            for exchange in task.history:
+            for exchange in task.history[start_after:]:
                 if exchange.read_log:
                     yield "Read", {"path": "build.log"}
                 yield "text", "OK"
