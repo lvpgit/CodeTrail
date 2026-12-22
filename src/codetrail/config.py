@@ -35,10 +35,13 @@ DEFAULT_TIMEOUT: int = 600
 """HTTP 请求超时时间，单位为秒，默认 10 分钟。"""
 
 # 同类配置共用环境变量、JSON、终端命令的校验和覆盖规则。
-CONTEXT_BOOL_FIELDS = ("auto_compact", "deduplicate_reads", "prune_search_results")
+CONTEXT_BOOL_FIELDS = (
+    "auto_compact", "deduplicate_reads", "prune_search_results", "prune_tool_results",
+)
 CONTEXT_INT_FIELDS = (
     "context_budget", "summary_max_tokens", "verifier_max_tokens", "verifier_retry_max_tokens",
     "compact_keep_recent", "compact_recent_tokens", "compact_user_tokens",
+    "tool_prune_protect_tokens", "tool_prune_min_tokens",
     "memory_top_k", "memory_max_tokens",
 )
 
@@ -78,6 +81,10 @@ class Settings:
     deduplicate_reads: bool = True
     # 仅在主请求里省略已经用于定位文件的旧目录或路径列表。
     prune_search_results: bool = True
+    # 通用清理独立于历史摘要。最近两轮之外再保护一段工具输出，收益足够才批量省略。
+    prune_tool_results: bool = True
+    tool_prune_protect_tokens: int = 6000
+    tool_prune_min_tokens: int = 2000
     context_budget: int = 32000
     summary_max_tokens: int = DEFAULT_SUMMARY_MAX_TOKENS
     verifier_max_tokens: int = DEFAULT_VERIFIER_MAX_TOKENS

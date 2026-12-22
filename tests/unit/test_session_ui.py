@@ -411,6 +411,9 @@ def test_summary_config_can_be_changed_live(make_repl, monkeypatch, tmp_path):
     repl._handle_command("/config set auto_compact false")
     repl._handle_command("/config set deduplicate_reads false")
     repl._handle_command("/config set prune_search_results false")
+    repl._handle_command("/config set prune_tool_results false")
+    repl._handle_command("/config set tool_prune_protect_tokens 4000")
+    repl._handle_command("/config set tool_prune_min_tokens 900")
     repl._handle_command("/config set context_budget 16000")
     repl._handle_command("/config set summary_max_tokens 512")
     repl._handle_command("/config set compact_keep_recent 18")
@@ -419,6 +422,9 @@ def test_summary_config_can_be_changed_live(make_repl, monkeypatch, tmp_path):
     assert repl.settings.auto_compact is False
     assert repl.settings.deduplicate_reads is False
     assert repl.settings.prune_search_results is False
+    assert repl.settings.prune_tool_results is False
+    assert repl.settings.tool_prune_protect_tokens == 4000
+    assert repl.settings.tool_prune_min_tokens == 900
     assert repl.settings.context_budget == 16000
     assert repl.settings.summary_max_tokens == 512
     assert repl.settings.compact_keep_recent == 18

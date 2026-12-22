@@ -99,6 +99,8 @@ async def run_trial(
                 local.auto_compact = variant.startswith("automatic")
                 local.deduplicate_reads = variant in WITH_DEDUP
                 local.prune_search_results = variant in PRUNE_VARIANTS.values()
+                # 旧对照组只测原有策略，避免新增的通用清理改变历史基线。
+                local.prune_tool_results = False
                 # 旧分组仍按清单里的消息条数切分，避免修改运行时默认值后改变历史基线。
                 if variant not in WITH_RECENT:
                     local.compact_recent_tokens = 0

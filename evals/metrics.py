@@ -21,7 +21,7 @@ def timeline(root: Span, tool_names: list[str], turn: int | None = None) -> list
         if step.kind in {
             "tool", "model", "correction", "extra_decision",
             "interaction", "summary", "preview", "trim", "output_budget",
-            "read_dedup", "search_prune",
+            "read_dedup", "search_prune", "tool_prune",
         }:
             event = {"kind": step.kind, "status": step.status, "ms": step.duration_ms}
             if number is not None:

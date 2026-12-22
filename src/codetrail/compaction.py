@@ -105,6 +105,11 @@ def estimate_message_tokens(messages: list[dict]) -> int:
     return _tokens(_json_bytes(messages) - 2, len(messages))
 
 
+def estimate_tool_tokens(text: str) -> int:
+    """估算单份工具正文的 Token，包含转义开销，排除包在字符串外的两个引号。"""
+    return _tokens(_json_bytes(text) - 2, 0)
+
+
 def _omit_overlap(
     read: tuple[int, int, list[str]], later: list[tuple[int, int, list[str], str]],
 ) -> str | None:
