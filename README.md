@@ -168,6 +168,8 @@ codetrail --help
 
 每次主模型请求前，CodeTrail 都会估算系统提示词、历史、工具定义和输出预留占用的空间。超出预算时，可以把较早的完整交互合并成摘要，或只在本次请求里发送长工具输出的首尾预览。压缩时会保留工具调用与对应结果的配对关系。
 
+**重复读取同一文件时会发生什么？** 每次 `Read` 仍然读取磁盘。估算预算前，程序先比较同一文件的读取结果。例如先读第 1～80 行，再读第 51～100 行，若第 51～80 行完全一致，就只在第一次结果中用简短说明代替这段正文。最新结果和两次调用记录都保留。去重只影响模型请求，不改写已保存的正文。用 `/trace` 查看缩短的结果数和估算减少的输入量。
+
 输入 `/compact` 可手动生成摘要。压缩后，模型能看到**历史摘要 + 少量早期用户原话 + 近期对话 + 当前请求**。
 
 **本轮输入很长怎么办？** 自动压缩时，程序保留完整用户输入。旧历史很短或仅当前任务就超限时，先尝试缩短工具结果，再按剩余空间临时降低这一次的输出上限。其他情况优先摘要旧交互。比如总预算 32,000，输入占 26,000 时，可以把本次输出上限从 8,192 调到 6,000。下一次请求重新计算，不修改配置。
@@ -252,6 +254,7 @@ python -m codetrail --config mcp.http.example.json
 | `verifier_retry_max_tokens` | 16384 | 强制补测截断后精简重试的输出上限，实际值还受剩余上下文预算限制 |
 | `max_turns` | 50 | 一条用户输入允许的主模型调用轮数 |
 | `auto_compact` | `true` | 主请求超预算时自动尝试摘要、工具结果预览或临时调整输出上限 |
+| `deduplicate_reads` | `true` | 在主请求和摘要请求内分别省略重复的读取内容。可用 `/config set deduplicate_reads false` 关闭 |
 | `context_budget` | 32000 | 单次请求的估算总预算，包含输出预留 |
 | `summary_max_tokens` | 8192 | 单次摘要请求的输出上限 |
 | `compact_recent_tokens` | 6000 | 生成摘要时，近期完整交互的估算 Token 目标。设为 0 切回按条数保留 |
@@ -411,6 +414,16 @@ python -m evals.run --dataset context-recent --holdout --compare-recent --fixed-
 每道题先在本地生成一次前 8 轮对话，实际读取题目日志，预设中间回复为 `OK`。两组分别恢复这份快照，再执行压缩检查和剩余对话。报告只统计从压缩检查开始的用量和后续表现，生成快照的步骤不计分。`results.jsonl` 中同题两组的 `history_sha256` 应相同。
 
 加 `--live` 会为摘要和后续对话调用付费模型，前 8 轮仍在本地生成。去掉 `--fixed-history` 可从第一轮开始做端到端评测，包含两道自动压缩题。两种模式的用量起点不同，应分开比较。
+
+### 重复读取去重对照
+
+同一份日志会被实际读取多次。读取两次后按更正提交同步配置 [sync-cutover.json](evals/datasets/context-recent/tasks/sync-cutover.json)（R09），读取三次后提交导出计划和校验值 [export-retry.json](evals/datasets/context-recent/tasks/export-retry.json)（R10）。下列命令只做离线回放。
+
+```powershell
+python -m evals.run --dataset context-recent --compare-dedup --task sync-cutover --task export-retry --concurrency 2
+```
+
+上下文评测的原有组保持关闭去重。`--compare-dedup` 固定近期原文和用户原话预算，对比关闭去重的 `-recent` 组和开启去重的 `-dedup` 组。先检查任务是否完成、读取次数是否符合要求，再比较摘要次数和整段会话用量。单次请求省略的内容可能改变后续压缩时机，不能直接累加作为整段节省量。
 
 ### 并发评测
 

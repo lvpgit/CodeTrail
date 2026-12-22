@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from codetrail.config import CONTEXT_INT_FIELDS, validate_context_int
+from codetrail.config import CONTEXT_BOOL_FIELDS, CONTEXT_INT_FIELDS, validate_context_int
 
 logger = logging.getLogger("codetrail")
 
@@ -41,7 +41,7 @@ _KNOWN_FIELDS: frozenset[str] = frozenset({
     "max_turns",
     "auto_approve",
     "timeout",
-    "auto_compact",
+    *CONTEXT_BOOL_FIELDS,
     *CONTEXT_INT_FIELDS,
     "mcp_servers",
 })
@@ -68,6 +68,7 @@ class CodeTrailConfig:
     auto_approve: bool | None = None
     timeout:      int | None  = None
     auto_compact: bool | None = None
+    deduplicate_reads: bool | None = None
     context_budget: int | None = None
     summary_max_tokens: int | None = None
     verifier_max_tokens: int | None = None
@@ -119,8 +120,7 @@ class CodeTrailConfig:
             max_turns    = data.get("max_turns"),
             auto_approve = data.get("auto_approve"),
             timeout      = data.get("timeout"),
-            auto_compact = data.get("auto_compact"),
-            **{key: data.get(key) for key in CONTEXT_INT_FIELDS},
+            **{key: data.get(key) for key in (*CONTEXT_BOOL_FIELDS, *CONTEXT_INT_FIELDS)},
             mcp_servers = data.get("mcp_servers"),
             _source_path = source,
         )
@@ -173,7 +173,7 @@ class CodeTrailConfig:
                            else global_cfg.timeout,
             _source_path = working_dir / CONFIG_FILENAME,
         )
-        for key in ("auto_compact", *CONTEXT_INT_FIELDS, "mcp_servers"):
+        for key in (*CONTEXT_BOOL_FIELDS, *CONTEXT_INT_FIELDS, "mcp_servers"):
             local_value = getattr(local_cfg, key)
             setattr(merged, key, local_value if local_value is not None else getattr(global_cfg, key))
         return merged
@@ -230,12 +230,12 @@ class CodeTrailConfig:
             settings.auto_approve = self.auto_approve
         if self.timeout is not None:
             settings.timeout = self.timeout
-        for key in ("auto_compact", *CONTEXT_INT_FIELDS):
+        for key in (*CONTEXT_BOOL_FIELDS, *CONTEXT_INT_FIELDS):
             value = getattr(self, key)
             if value is not None:
-                if key == "auto_compact" and not isinstance(value, bool):
-                    raise ValueError("auto_compact must be true or false")
-                if key != "auto_compact":
+                if key in CONTEXT_BOOL_FIELDS and not isinstance(value, bool):
+                    raise ValueError(f"{key} must be true or false")
+                if key in CONTEXT_INT_FIELDS:
                     validate_context_int(key, value)
                 setattr(settings, key, value)
         return settings
@@ -294,11 +294,11 @@ def set_config_value(key: str, value: Any, global_: bool = False,
         if isinstance(value, str):
             value = int(value)
         validate_context_int(key, value)
-    elif key == "auto_compact":
+    elif key in CONTEXT_BOOL_FIELDS:
         if isinstance(value, str) and value.lower() in ("true", "1", "yes", "false", "0", "no"):
             value = value.lower() in ("true", "1", "yes")
         if not isinstance(value, bool):
-            raise ValueError("auto_compact must be true or false")
+            raise ValueError(f"{key} must be true or false")
     elif key in ("max_tokens", "max_turns", "timeout"):
         value = int(value)
     elif key == "auto_approve":

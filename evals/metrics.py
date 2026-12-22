@@ -20,7 +20,7 @@ def timeline(root: Span, tool_names: list[str], turn: int | None = None) -> list
         number = step.data["number"] if step.kind == "interaction" else turn
         if step.kind in {
             "tool", "model", "correction", "extra_decision",
-            "interaction", "summary", "preview", "trim", "output_budget",
+            "interaction", "summary", "preview", "trim", "output_budget", "read_dedup",
         }:
             event = {"kind": step.kind, "status": step.status, "ms": step.duration_ms}
             if number is not None:
@@ -34,7 +34,7 @@ def timeline(root: Span, tool_names: list[str], turn: int | None = None) -> list
                 "max_tokens", "input_tokens", "output_tokens", "cache_read_input_tokens",
                 "cache_creation_input_tokens",
                 "estimated_input", "mode", "target", "before", "after",
-                "older_tokens", "candidate_tokens",
+                "older_tokens", "candidate_tokens", "count", "saved_tokens",
                 "removed", "kept_messages", "kept_tokens", "quote_count", "quote_tokens",
                 "ack", "ack_kind", "full_log", "fixed_history", "fallback",
             ):

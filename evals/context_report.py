@@ -3,7 +3,7 @@
 from collections import defaultdict
 
 from evals.metrics import LIVE_CONTEXT_UNIT
-from evals.runner import QUOTE_VARIANTS, RECENT_VARIANTS
+from evals.runner import DEDUP_VARIANTS, QUOTE_VARIANTS, RECENT_VARIANTS
 
 
 def context_pairs(rows: list[dict]) -> dict:
@@ -14,7 +14,7 @@ def context_pairs(rows: list[dict]) -> dict:
     result = {}
     comparisons = (
         ("intact", "trim"), ("intact", "summary"),
-        *QUOTE_VARIANTS.items(), *RECENT_VARIANTS.items(),
+        *QUOTE_VARIANTS.items(), *RECENT_VARIANTS.items(), *DEDUP_VARIANTS.items(),
     )
     for reference, variant in comparisons:
         matched = excluded = baseline = other = 0
@@ -241,7 +241,22 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
             "intact 保留全部历史，trim 在指定轮次裁剪，summary 在相同位置生成摘要。"
             "automatic 仅在超预算时由 Agent 处理。压力题只比较能否继续，超限计入失败。", "",
         ]
-    if meta.get("compact_recent_tokens"):
+    if any(row["variant"] in DEDUP_VARIANTS.values() for row in rows):
+        lines += [
+            f"-recent 和 -dedup 都按 {meta['compact_recent_tokens']:,} Token 保留近期原文，"
+            f"原话上限均为 {meta['compact_user_tokens']} Token。只有 -dedup 省略重复的读取内容。"
+            "每次请求单独计数，直接省下的估算输入不等于整段会话的用量差。", "",
+            "| 题号 | 组别 | 次数 | 去重的请求数 | 缩短的结果数 | 直接减少的估算输入 Token |",
+            "|---|---|---:|---:|---:|---:|",
+        ]
+        for row in rows:
+            hits = [e for e in row["trace"] if e["kind"] == "read_dedup"]
+            lines.append(
+                f"| {row['code']} | {row['variant']} | {row['repeat']} | {len(hits)} | "
+                f"{sum(e['count'] for e in hits)} | {sum(e['saved_tokens'] for e in hits):,} |"
+            )
+        lines.append("")
+    elif meta.get("compact_recent_tokens"):
         lines += [
             f"-quotes 按消息条数保留近期原文，-recent 按 {meta['compact_recent_tokens']:,} 个估算 "
             f"Token 保留。两组的早期用户原话上限均为 {meta['compact_user_tokens']} 个估算 Token。"

@@ -32,7 +32,7 @@ from rich.theme import Theme
 
 from codetrail import __version__
 from codetrail.agent import Agent, AgentCallbacks
-from codetrail.config import CONTEXT_INT_FIELDS, Settings
+from codetrail.config import CONTEXT_BOOL_FIELDS, CONTEXT_INT_FIELDS, Settings
 from codetrail.memory_commands import describe, handle_memory_command
 from codetrail.memory_store import Memory, MemoryStore, MemoryStoreError
 from codetrail.planning import Plan
@@ -239,6 +239,7 @@ def _trace_timeline(steps: list[tuple[int, dict]]) -> Table:
         "summary": "生成摘要", "preview": "输出预览", "subagent": "子任务",
         "correction": "纠错反馈", "extra_decision": "补测决策",
         "verifier": "独立验证", "output_budget": "临时调整输出上限",
+        "read_dedup": "读取结果去重",
     }
     roles = {
         "main": "主 Agent", "subagent": "子 Agent", "summary": "上下文摘要",
@@ -1132,11 +1133,11 @@ class REPL:
                 "model":      ("CODETRAIL_MODEL", "ANTHROPIC_MODEL"),
                 "max_tokens": "CODETRAIL_MAX_TOKENS",
                 "max_turns":  "CODETRAIL_MAX_TURNS",
-                "auto_compact": "CODETRAIL_AUTO_COMPACT",
-                **{key: "CODETRAIL_" + key.upper() for key in CONTEXT_INT_FIELDS},
+                **{key: "CODETRAIL_" + key.upper()
+                   for key in (*CONTEXT_BOOL_FIELDS, *CONTEXT_INT_FIELDS)},
             }
             # 摘要配置沿用数值配置的合并规则：本地 JSON > 全局 JSON > 环境变量。
-            if field in ("auto_compact", *CONTEXT_INT_FIELDS):
+            if field in (*CONTEXT_BOOL_FIELDS, *CONTEXT_INT_FIELDS):
                 if local_val is not None:
                     return f"local:{local_path.name}"
                 if global_val is not None:
@@ -1181,9 +1182,8 @@ class REPL:
             ("max_turns",    str(s.max_turns),       local_cfg.max_turns,    "max_turns"),
             ("auto_approve", str(s.auto_approve),   local_cfg.auto_approve, "auto_approve"),
             ("timeout",      str(s.timeout),         local_cfg.timeout,      "timeout"),
-            ("auto_compact", str(s.auto_compact), local_cfg.auto_compact, "auto_compact"),
         ]
-        for key in CONTEXT_INT_FIELDS:
+        for key in (*CONTEXT_BOOL_FIELDS, *CONTEXT_INT_FIELDS):
             rows.append((key, str(getattr(s, key)), getattr(local_cfg, key), key))
         for field_name, value, local_val, field_key in rows:
             global_val = getattr(global_cfg, field_key, None)

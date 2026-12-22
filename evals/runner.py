@@ -23,7 +23,9 @@ VARIANTS = ("base", "planning", "full", "auto", "enhanced")
 QUOTE_VARIANTS = {"summary": "summary-quotes", "automatic": "automatic-quotes"}
 # 第二次对照沿用原话组，只有 -recent 改用 Token 选择近期交互。
 RECENT_VARIANTS = {"summary-quotes": "summary-recent", "automatic-quotes": "automatic-recent"}
-WITH_QUOTES = (*QUOTE_VARIANTS.values(), *RECENT_VARIANTS.values())
+DEDUP_VARIANTS = {"summary-recent": "summary-dedup", "automatic-recent": "automatic-dedup"}
+WITH_RECENT = (*RECENT_VARIANTS.values(), *DEDUP_VARIANTS.values())
+WITH_QUOTES = (*QUOTE_VARIANTS.values(), *WITH_RECENT)
 CONTEXT_VARIANTS = ("intact", "trim", *QUOTE_VARIANTS, *WITH_QUOTES)
 
 
@@ -93,8 +95,9 @@ async def run_trial(
             local = replace(settings, working_dir=workspace, auto_approve=True, mcp_servers={})
             if task.history:
                 local.auto_compact = variant.startswith("automatic")
+                local.deduplicate_reads = variant in DEDUP_VARIANTS.values()
                 # 旧分组仍按清单里的消息条数切分，避免修改运行时默认值后改变历史基线。
-                if variant not in RECENT_VARIANTS.values():
+                if variant not in WITH_RECENT:
                     local.compact_recent_tokens = 0
                 if variant not in WITH_QUOTES:
                     local.compact_user_tokens = 0

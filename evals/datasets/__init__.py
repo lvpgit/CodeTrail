@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from evals.runner import CONTEXT_VARIANTS, QUOTE_VARIANTS, RECENT_VARIANTS, VARIANTS
+from evals.runner import CONTEXT_VARIANTS, DEDUP_VARIANTS, QUOTE_VARIANTS, RECENT_VARIANTS, VARIANTS
 from evals.tasks import Task, load_task, load_tasks
 
 ROOT = Path(__file__).parent
@@ -68,8 +68,10 @@ def select_cases(args) -> list[Case]:
         # 同一题可能同时按 P2 和 plan-dispatch 选中。只安排一次，以免重复计费。
         cases = list({by_id[key].task.id: by_id[key] for key in requested}.values())
     if args.fixed_history:
-        if args.dataset != "context-recent" or not args.compare_recent:
-            raise ValueError("--fixed-history 需要 --dataset context-recent --compare-recent")
+        if args.dataset != "context-recent" or not (args.compare_recent or args.compare_dedup):
+            raise ValueError(
+                "--fixed-history 需要 context-recent 和 --compare-recent 或 --compare-dedup"
+            )
         # 整批选择时只取固定检查点题。单独点名的自动压缩题不能悄悄略过。
         fixed = [case for case in cases if case.track == "retention"]
         if not fixed or (args.task and len(fixed) != len(cases)):
@@ -82,7 +84,8 @@ def select_cases(args) -> list[Case]:
     if any(c.task.history for c in cases):
         if args.compare_verification or args.include_auto:
             raise ValueError("上下文题不参与补测对照")
-        recent = args.compare_recent or args.variant in RECENT_VARIANTS.values()
+        dedup = args.compare_dedup or args.variant in DEDUP_VARIANTS.values()
+        recent = dedup or args.compare_recent or args.variant in RECENT_VARIANTS.values()
         if recent or args.compare_quotes or args.variant in QUOTE_VARIANTS.values():
             paired = []
             for case in cases:
@@ -91,7 +94,11 @@ def select_cases(args) -> list[Case]:
                 if not baseline:
                     raise ValueError(f"{case.code} 未配置可对照的摘要组")
                 quoted = QUOTE_VARIANTS[baseline]
-                pair = (quoted, RECENT_VARIANTS[quoted]) if recent else (baseline, quoted)
+                current = RECENT_VARIANTS[quoted]
+                if dedup:
+                    pair = (current, DEDUP_VARIANTS[current])
+                else:
+                    pair = (quoted, current) if recent else (baseline, quoted)
                 paired.append(replace(case, variants=pair))
             cases = paired
         if args.variant:
@@ -99,7 +106,8 @@ def select_cases(args) -> list[Case]:
             if not eligible or (requested and len(eligible) != len(cases)):
                 raise ValueError("所选题目不支持该上下文实验组")
             cases = eligible
-    elif args.compare_quotes or args.compare_recent or args.variant in CONTEXT_VARIANTS:
+    elif (args.compare_quotes or args.compare_recent or args.compare_dedup
+          or args.variant in CONTEXT_VARIANTS):
         raise ValueError("上下文实验组需要使用多轮题库")
     # 只有 Python 代码题支持补测。默认题库没有专项编号，使用任务名作为同题配对键。
     if args.include_auto and not args.compare_verification:

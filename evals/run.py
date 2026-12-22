@@ -19,7 +19,7 @@ from evals.failures import FailureCase
 from evals.fixed_history import prepare_history
 from evals.replay import EXPECTED_FAILURES, load_replay_files
 from evals.report import write_report
-from evals.runner import CONTEXT_VARIANTS, RECENT_VARIANTS, VARIANTS, WITH_QUOTES, run_trial
+from evals.runner import CONTEXT_VARIANTS, VARIANTS, WITH_QUOTES, WITH_RECENT, run_trial
 
 HERE = Path(__file__).parent
 
@@ -49,6 +49,9 @@ def parser_for() -> argparse.ArgumentParser:
     )
     group.add_argument(
         "--compare-recent", action="store_true", help="保留用户原话，比较按条数和按 Token 留原文",
+    )
+    group.add_argument(
+        "--compare-dedup", action="store_true", help="保持近期原文和原话预算一致，只切换 Read 去重",
     )
     parser.add_argument(
         "--fixed-history", action="store_true",
@@ -178,7 +181,7 @@ async def run_suite(args: argparse.Namespace, settings: Settings, cases: list[Ca
         }
     if cases[0].task.history:
         with_quotes = any(v in WITH_QUOTES for v in meta["variants"])
-        with_recent = any(v in RECENT_VARIANTS.values() for v in meta["variants"])
+        with_recent = any(v in WITH_RECENT for v in meta["variants"])
         meta.update(
             compact_keep_recent=settings.compact_keep_recent,
             compact_recent_tokens=settings.compact_recent_tokens if with_recent else 0,
@@ -300,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
         variants = {v for case in selected for v in case.variants}
         if variants.intersection(WITH_QUOTES) and not settings.compact_user_tokens:
             raise ValueError("原话实验组需要 compact_user_tokens 大于 0")
-        if variants.intersection(RECENT_VARIANTS.values()) and not settings.compact_recent_tokens:
+        if variants.intersection(WITH_RECENT) and not settings.compact_recent_tokens:
             raise ValueError("近期原文实验组需要 compact_recent_tokens 大于 0")
     except ValueError as exc:
         parser.error(str(exc))

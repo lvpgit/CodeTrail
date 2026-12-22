@@ -360,6 +360,25 @@ def test_quote_comparison_preserves_missing_rule_in_request_only(tmp_path, monke
     assert "summary → summary-quotes" in (folder / "report.md").read_text(encoding="utf8")
 
 
+def test_dedup_comparison_keeps_reads_and_avoids_repeated_summary(tmp_path):
+    """同一道同步配置题仍要读两次日志，去重后无需自动摘要，历史对照组维持原行为。"""
+    assert main([
+        "--dataset", "context-recent", "--compare-dedup", "--task", "sync-cutover",
+        "--output", str(tmp_path),
+    ]) == 0
+    folder, = tmp_path.glob("*/*")
+    rows = [json.loads(s) for s in (folder / "results.jsonl").read_text("utf8").splitlines()]
+    before, after = rows
+    assert [r["variant"] for r in rows] == ["automatic-recent", "automatic-dedup"]
+    assert before["context"]["reads"] == after["context"]["reads"] == 2
+    assert before["context"]["summaries"] == 1 and not after["context"]["summaries"]
+    assert not any(e["kind"] == "read_dedup" for e in before["trace"])
+    hits = [e for e in after["trace"] if e["kind"] == "read_dedup"]
+    assert hits and all(e["count"] == 1 and e["saved_tokens"] > 0 for e in hits)
+    assert context_pairs(rows)["automatic-dedup"]["matched"] == 1
+    assert "automatic-recent → automatic-dedup" in (folder / "report.md").read_text("utf8")
+
+
 def test_recent_comparison_changes_the_cut_without_changing_quote_policy(tmp_path):
     """同一批更正只移动读日志的时机，核对原文保留量和报告中的对照方向。"""
     assert main([

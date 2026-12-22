@@ -1,4 +1,4 @@
-"""让 Read 工具和请求压缩共用同一套文件预览，保留原始行号和重读范围。"""
+"""为 Read 添加行号，识别完整的读取范围，并在结果过长时标出省略的行。"""
 
 import json
 import re
@@ -20,6 +20,22 @@ def format_read(lines: list[str], path: str, start: int, end: int) -> str:
     if first != 1 or last != len(lines):
         text = f"[Read: {len(lines)} lines; range {first}-{last}]\n{text}"
     return preview_read(text, path, MAX_RESULT_CHARS)
+
+
+def complete_read(text: str) -> tuple[int, int, list[str]] | None:
+    """从 Read 的实际结果取出文件总行数、起始行和逐行正文，跳过目录和不完整的预览。"""
+    lines = text.split("\n")
+    if header := _HEADER.fullmatch(lines[0]):
+        total, first, last = map(int, header.groups())
+        lines = lines[1:]
+        if not 1 <= first <= last <= total or len(lines) != last - first + 1:
+            return None
+    else:
+        total, first = len(lines), 1
+    # 截断提示没有行号。逐行核对也可以排除旧版截断结果和非文本返回值。
+    if not all(line.startswith(f"{i:>5}. ") for i, line in enumerate(lines, first)):
+        return None
+    return total, first, lines
 
 
 def preview_read(text: str, path: str, limit: int) -> str:
