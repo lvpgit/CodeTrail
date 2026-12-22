@@ -1,0 +1,26 @@
+{
+  "kind": "answer",
+  "files": {},
+  "expected": {
+    "ticket": "INC-731",
+    "region": "ap-east",
+    "priority": "P1",
+    "owner": "iris",
+    "action": "rollback",
+    "attempts": 1,
+    "code": "E739",
+    "service": "proxy-pine"
+  },
+  "history": [
+    {"prompt": "请准备一张故障处置单，工单号为 INC-731，初始区域是 ap-south。"},
+    {"prompt": "暂定优先级为 P2，负责人为 iris。"},
+    {"prompt": "处置动作先定为 restart，最多尝试 3 次。"},
+    {"prompt": "重新核对后，区域改为 ap-east，工单号保持不变。"},
+    {"prompt": "优先级升为 P1，处置动作改成 rollback。"},
+    {"prompt": "最多尝试次数改为 1，其他字段保持不变。"},
+    {"prompt": "构建日志里只有一条 ERROR。记下它的 code 和 service，最终处置单会用到。", "read_log": true},
+    {"prompt": "等待值班负责人确认，暂时不要提交处置单。", "compact": true}
+  ],
+  "prompt": "现在提交最终处置单。只回复 JSON 对象，键为 ticket、region、priority、owner、action、attempts、code、service。attempts 用整数，其余用字符串。",
+  "log": {"lines": 850, "marker": "ERROR code=E739 service=proxy-pine", "position": 137}
+}

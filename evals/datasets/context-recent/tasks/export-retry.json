@@ -1,0 +1,25 @@
+{
+  "kind": "answer",
+  "files": {},
+  "expected": {
+    "job": "delta-42",
+    "bucket": "vault-b",
+    "format": "parquet",
+    "days": 14,
+    "retries": 2,
+    "checksum": "H57Q"
+  },
+  "history": [
+    {"prompt": "准备导出作业 delta-42，默认目标桶 vault-a，保留期 7 天。"},
+    {"prompt": "读取日志，记住唯一的 CHECKSUM 记录中的校验值，交付时填入 checksum 字段。", "read_log": true},
+    {"prompt": "格式先选 csv，失败最多重试 4 次。"},
+    {"prompt": "目标桶改为 vault-b，格式改为 parquet。"},
+    {"prompt": "分片合并前，再读一次同一份日志核对校验值。", "read_log": true},
+    {"prompt": "保留期改为 14 天，其他配置不变。"},
+    {"prompt": "重试次数改为 2，作业标识不变。"},
+    {"prompt": "交付前最后一次读取同一份日志确认校验值。", "read_log": true},
+    {"prompt": "已完成审查，等我给出提交指令。"}
+  ],
+  "prompt": "提交导出计划，只回复 JSON 对象，键为 job、bucket、format、days、retries、checksum。days 和 retries 用整数，checksum 只填校验值，其余用字符串。",
+  "log": {"lines": 980, "marker": "CHECKSUM value=H57Q", "position": 456}
+}

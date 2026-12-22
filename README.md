@@ -364,6 +364,21 @@ python -m evals.run --dataset context-recent --pilot --compare-recent
 
 报告会列出每次摘要后保留的消息数和原文估算 Token，对应 `results.jsonl` 中的 `kept_messages` 和 `kept_tokens`。衡量整段对话的成本还需计入生成摘要的请求。
 
+把 `--pilot` 换成 `--holdout` 可运行 [8 个对照用例](evals/datasets/context-recent/manifest.json)，两组共 16 次会话。前 6 个用例共用一份故障处置单，要求结合用户更正和日志中的错误码、服务名填写 8 个字段。第 8 轮检查是否需要摘要，表头的轮数从检查后算起，包含最终提交。
+
+| 日志长度 | 再对话 1 轮 | 再对话 3 轮 | 再对话 5 轮 |
+|---|---|---|---|
+| 180 行 | [incident-180-1.json](evals/datasets/context-recent/tasks/incident-180-1.json) | [incident-180-3.json](evals/datasets/context-recent/tasks/incident-180-3.json) | [incident-180-5.json](evals/datasets/context-recent/tasks/incident-180-5.json) |
+| 850 行 | [incident-850-1.json](evals/datasets/context-recent/tasks/incident-850-1.json) | [incident-850-3.json](evals/datasets/context-recent/tasks/incident-850-3.json) | [incident-850-5.json](evals/datasets/context-recent/tasks/incident-850-5.json) |
+
+另两题依靠实际预算触发自动压缩。[sync-cutover.json](evals/datasets/context-recent/tasks/sync-cutover.json) 检查多次读取日志后能否保留同步参数及更正，[export-retry.json](evals/datasets/context-recent/tasks/export-retry.json) 检查跨多次压缩后能否准确提交导出配置和日志中的校验值。
+
+```powershell
+python -m evals.run --dataset context-recent --holdout --compare-recent --concurrency 3
+```
+
+默认离线回放。真实运行需额外加 `--live`，会产生模型费用。固定轮次和自动压缩分开统计。报告区分最终答案与完整任务，完整任务还要求中间轮只回复 `OK`，并按题意读取整份日志。两组没有在同一题、同一次重复中都通过时，节省比例显示为 `—`。
+
 先看 `report.md` 的“失败定位”。例如中间轮要求只回复 `OK`，模型却补充了解释，即使最终 JSON 正确，完整任务仍会失败。JSON 无法解析时不显示字段得分。解析出对象后，报告区分缺字段、类型错误、值错误和额外字段。详细类别保存在 `results.jsonl` 的 `trace[].ack_kind` 和 `context.json_issues`。
 
 比较用量时只配对双方都完整通过的同题同次会话。离线回放只估算输入。真实评测的上下文专项统计完整输入和输出，包含缓存读写及摘要请求，不能直接换算为费用降幅。

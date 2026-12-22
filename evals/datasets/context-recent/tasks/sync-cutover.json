@@ -1,0 +1,24 @@
+{
+  "kind": "answer",
+  "files": {},
+  "expected": {
+    "source": "store-31",
+    "target": "store-83",
+    "mode": "delta",
+    "limit": 1200,
+    "window": "03:20",
+    "zone": "UTC+8"
+  },
+  "history": [
+    {"prompt": "准备同步任务。源库是 store-31，目标库是 store-82，时区是 UTC+8。"},
+    {"prompt": "先检查构建日志，日志内容不用写进同步配置。", "read_log": true},
+    {"prompt": "同步方式采用 full，每批 800 条。"},
+    {"prompt": "更正目标库为 store-83，源库不变。"},
+    {"prompt": "方式改为 delta，每批 1200 条，窗口暂定 02:50。"},
+    {"prompt": "切换前重新读取同一份构建日志，检查构建状态。", "read_log": true},
+    {"prompt": "把窗口推迟到 03:20，保持原来的时区。"},
+    {"prompt": "同步方式和批次不再调整，等待确认。"}
+  ],
+  "prompt": "请只回复同步配置 JSON 对象，键为 source、target、mode、limit、window、zone。limit 用整数，window 为 HH:mm 字符串，其余字段为字符串。",
+  "log": {"lines": 890}
+}

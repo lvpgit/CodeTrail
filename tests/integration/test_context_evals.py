@@ -295,7 +295,7 @@ def test_quote_comparison_preserves_missing_rule_in_request_only(tmp_path, monke
 def test_recent_comparison_changes_the_cut_without_changing_quote_policy(tmp_path):
     """同一批更正只移动读日志的时机，核对原文保留量和报告中的对照方向。"""
     assert main([
-        "--dataset", "context-recent", "--compare-recent", "--output", str(tmp_path),
+        "--dataset", "context-recent", "--pilot", "--compare-recent", "--output", str(tmp_path),
     ]) == 0
     folder, = tmp_path.glob("*/*")
     raw = (folder / "results.jsonl").read_text(encoding="utf8")
@@ -317,6 +317,71 @@ def test_recent_comparison_changes_the_cut_without_changing_quote_policy(tmp_pat
     assert context_pairs(rows)["summary-recent"]["matched"] == 2
     report = (folder / "report.md").read_text(encoding="utf8")
     assert "summary-quotes → summary-recent" in report and "保留消息数" in report
+    assert "按条数和按 Token 保留的逐题对照" in report
+
+
+def test_recent_holdout_changes_only_log_size_and_followup_count():
+    """确认六份处置单共享同一任务，只改变日志长度和检查点后的轮数，答案线索只能来自日志。"""
+    args = parser_for().parse_args([
+        "--dataset", "context-recent", "--holdout", "--compare-recent",
+    ])
+    cases = select_cases(args)
+    assert len(cases) == 8 and len(list(iter_trials(cases, args.repeat))) == 16
+    fixed = [c for c in cases if c.track == "retention"]
+    automatic = [c for c in cases if c.track == "overflow"]
+    assert len(fixed) == 6 and len(automatic) == 2
+    assert all(c.variants == ("automatic-quotes", "automatic-recent") for c in automatic)
+    assert all(not e.compact for c in automatic for e in c.task.history)
+    longest = max(fixed, key=lambda c: len(c.task.history)).task
+    conditions = set()
+    for case in fixed:
+        task = case.task
+        assert case.variants == ("summary-quotes", "summary-recent")
+        assert task.expected == longest.expected and task.prompt == longest.prompt
+        assert task.history == longest.history[:len(task.history)]
+        checkpoint, = [i for i, item in enumerate(task.history, start=1) if item.compact]
+        assert checkpoint == 8
+        lines = task.files["build.log"].splitlines()
+        conditions.add((len(lines), len(task.history) - checkpoint + 1))
+        assert lines[136] == "ERROR code=E739 service=proxy-pine"
+        instructions = task.prompt + "".join(item.request() for item in task.history)
+        for field in ("code", "service"):
+            assert task.expected[field] in lines[136] and task.expected[field] not in instructions
+    assert conditions == {(size, n) for size in (180, 850) for n in (1, 3, 5)}
+
+
+def test_recent_pairs_keep_skipped_summaries_and_exclude_failed_runs():
+    """一组无需摘要时仍计算整段用量，但不把提前失败或缺少计数的会话当作节省。"""
+    rows = []
+    for number, (status, total) in enumerate([("passed", 120), ("failed", 3), ("passed", None)], 1):
+        for group, state, amount, count in (
+            ("summary-recent", status, total, 0), ("summary-quotes", "passed", 100, 1),
+        ):
+            rows.append({
+                "code": "T", "task": "example", "repeat": number, "variant": group,
+                "status": state, "context": {"total": amount, "summaries": count},
+            })
+    pair = context_pairs(rows)["summary-recent"]
+    assert pair["matched"] == 1 and pair["excluded"] == 2
+    trial, = pair["trials"]
+    assert trial["repeat"] == 1 and trial["saving"] == pytest.approx(-0.2)
+    assert trial["count_summaries"] == 1 and trial["token_summaries"] == 0
+
+
+def test_failed_baseline_does_not_display_zero_usage():
+    """条数组提前停止时，报告应说明没有有效配对，避免把失败解读成零消耗。"""
+    meta = dict(mode="live", context_budget=32000, max_tokens=8192, summary_max_tokens=8192,
+                compact_keep_recent=12, compact_recent_tokens=6000, compact_user_tokens=512)
+    common = dict(
+        code="U", task="test", repeat=1, checks={}, context=context_metrics([], live=True),
+        trace=[], functional_passed=None,
+    )
+    rows = [
+        dict(common, variant="summary-quotes", status="failed", reason="summary_failed"),
+        dict(common, variant="summary-recent", status="passed", reason=""),
+    ]
+    lines = context_tables(meta, rows, {})
+    assert "| summary-quotes → summary-recent | 0 | 1 | — | — | — |" in lines
 
 
 def test_offline_context_suite_covers_manual_auto_and_preview(tmp_path):

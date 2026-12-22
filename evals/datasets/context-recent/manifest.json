@@ -12,11 +12,21 @@
     "compact_user_tokens": 512
   },
   "pilot": ["R01", "R02"],
+  "holdout": ["R03", "R04", "R05", "R06", "R07", "R08", "R09", "R10"],
   "tracks": {
-    "retention": {"variants": ["summary", "summary-quotes", "summary-recent"]}
+    "retention": {"variants": ["summary", "summary-quotes", "summary-recent"]},
+    "overflow": {"variants": ["automatic", "automatic-quotes", "automatic-recent"]}
   },
   "cases": [
     {"code": "R01", "track": "retention", "path": "tasks/release-early-log.json", "role": "pilot"},
-    {"code": "R02", "track": "retention", "path": "tasks/release-late-log.json", "role": "pilot"}
+    {"code": "R02", "track": "retention", "path": "tasks/release-late-log.json", "role": "pilot"},
+    {"code": "R03", "track": "retention", "path": "tasks/incident-180-1.json", "role": "holdout"},
+    {"code": "R04", "track": "retention", "path": "tasks/incident-850-1.json", "role": "holdout"},
+    {"code": "R05", "track": "retention", "path": "tasks/incident-180-3.json", "role": "holdout"},
+    {"code": "R06", "track": "retention", "path": "tasks/incident-850-3.json", "role": "holdout"},
+    {"code": "R07", "track": "retention", "path": "tasks/incident-180-5.json", "role": "holdout"},
+    {"code": "R08", "track": "retention", "path": "tasks/incident-850-5.json", "role": "holdout"},
+    {"code": "R09", "track": "overflow", "path": "tasks/sync-cutover.json", "role": "holdout"},
+    {"code": "R10", "track": "overflow", "path": "tasks/export-retry.json", "role": "holdout"}
   ]
 }

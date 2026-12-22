@@ -7,7 +7,7 @@ from evals.runner import QUOTE_VARIANTS, RECENT_VARIANTS
 
 
 def context_pairs(rows: list[dict]) -> dict:
-    """按题目和重复编号配对基线与改进组，排除未交付或用量不完整的尝试。"""
+    """按题目和重复编号对比两组用量，只把双方完整交付且用量已知的会话计入节省比例。"""
     by_trial = defaultdict(dict)
     for row in rows:
         by_trial[row["code"], row["repeat"]][row["variant"]] = row
@@ -18,6 +18,7 @@ def context_pairs(rows: list[dict]) -> dict:
     )
     for reference, variant in comparisons:
         matched = excluded = baseline = other = 0
+        trials = []
         for group in by_trial.values():
             if variant not in group or reference not in group:
                 continue
@@ -28,13 +29,46 @@ def context_pairs(rows: list[dict]) -> dict:
             baseline += left["context"]["total"]
             other += right["context"]["total"]
             matched += 1
+            # 分开看每个场景，避免长日志节省的用量掩盖短对话里的额外开销。
+            if variant in RECENT_VARIANTS.values():
+                old, new = left["context"], right["context"]
+                trials.append({
+                    "task": left["task"], "repeat": left["repeat"],
+                    "count_total": old["total"], "token_total": new["total"],
+                    "count_summaries": old["summaries"], "token_summaries": new["summaries"],
+                    "saving": 1 - new["total"] / old["total"] if old["total"] else None,
+                })
         if matched + excluded:
             result[variant] = {
                 "matched": matched, "excluded": excluded, "reference": reference,
                 reference: baseline, "strategy": other,
                 "saving": 1 - other / baseline if baseline else None,
             }
+            if trials:
+                result[variant]["trials"] = trials
     return result
+
+
+def recent_table(pairs: dict) -> list[str]:
+    """让读者逐题核对两种保留策略是否触发了摘要，以及整段会话的用量差异。"""
+    trials = [trial for data in pairs.values() for trial in data.get("trials", [])]
+    if not trials:
+        return []
+    lines = [
+        "", "### 按条数和按 Token 保留的逐题对照", "",
+        "只列入双方均通过且用量齐全的配对。总量含摘要请求，负值表示用量增加。"
+        "固定轮次检查时，如果原文全部放得下，程序会跳过摘要。", "",
+        "| 题目 | 序号 | 按条数摘要次数 | 按 Token 摘要次数 | 原总量 | 新总量 | 减少比例 |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for trial in trials:
+        rate = "—" if trial["saving"] is None else f"{trial['saving']:.2%}"
+        lines.append(
+            f"| {trial['task']}.json | {trial['repeat']} | {trial['count_summaries']} | "
+            f"{trial['token_summaries']} | {trial['count_total']:,} | "
+            f"{trial['token_total']:,} | {rate} |"
+        )
+    return lines
 
 
 def json_description(issues: dict) -> str:
@@ -148,10 +182,14 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
         for name, data in pairs.items():
             reference = data["reference"]
             rate = "—" if data["saving"] is None else f"{data['saving']:.1%}"
+            # 没有共同成功的会话时，零表示没有样本，不能解释成模型没有消耗 Token。
+            base = f"{data[reference]:,}" if data["matched"] else "—"
+            strategy = f"{data['strategy']:,}" if data["matched"] else "—"
             lines.append(
                 f"| {reference} → {name} | {data['matched']} | {data['excluded']} | "
-                f"{data[reference]:,} | {data['strategy']:,} | {rate} |"
+                f"{base} | {strategy} | {rate} |"
             )
+    lines += recent_table(pairs)
     lines += failure_table(rows)
     lines += [
         "", "### 每次会话的压缩与验收", "",
