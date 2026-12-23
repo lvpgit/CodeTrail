@@ -56,6 +56,7 @@ from codetrail.tools import (
 )
 from codetrail.tools.extra_tests_tool import ReportTestConflictTool, SkipExtraTestsTool
 from codetrail.tools.memory_tool import ConfirmMemory, SaveMemoryTool, SearchMemoryTool
+from codetrail.tools.recall_tool import RecallToolResultTool
 from codetrail.tools.skill_tool import LoadSkillTool
 from codetrail.tools.todo_tool import TodoWriteTool
 from codetrail.tracing import annotate, span, wait_for_approval
@@ -118,6 +119,11 @@ SAFE_TOOLS: frozenset[str] = frozenset({
     "SkipExtraTests", "ReportTestConflict",
 })
 
+# 只有省略旧结果时才发送恢复工具定义。清理门槛与轨迹都扣除这笔固定开销。
+RECALL_TOOL_TOKENS = estimate_context(
+    [], "", tools_to_api_schema([RecallToolResultTool({})]), 0,
+) - estimate_context([], "", [], 0)
+
 
 # ============================================================================
 # 主请求消息与 Agent 回调
@@ -132,6 +138,7 @@ class _MainViews:
     baseline: list[dict]  # 只做专项清理，用于比较通用清理额外省下的输入量。
     pruned: list[dict]  # 通用清理后，可安全生成首尾预览。
     deduplicated: list[dict]  # 最后去重，确保引用的文件正文仍在这份请求里。
+    recall: RecallToolResultTool | None = None  # 只绑定本次实际省略的结果。
 
 
 @dataclass
@@ -263,16 +270,25 @@ class Agent:
             and (tool.name != "ReportTestConflict" or self.verification.failed_code)
         ]
 
+    def _request_tools(self, views: _MainViews) -> list[BaseTool]:
+        """只在需要读回省略正文的请求里提供恢复工具，普通请求不额外发送工具定义。"""
+        tools = self.main_tools
+        if views.recall:
+            tools.append(views.recall)
+        return tools
+
     def _system_prompt(self) -> str:
-        """主请求和手动摘要的预算估算都需要计入同一份技能目录。"""
+        """生成本轮共用的基础提示词，临时恢复工具只随具体请求的工具定义发送。"""
         return build_system_prompt(
             self.settings,
             tool_names=[tool.name for tool in self.main_tools],
             skills=list(self.skills.entries.values()),
         )
 
-    async def _recall_memories(self, query: str, system: str, tools: list[dict]) -> str:
-        """每次用户输入只查一次，读取失败时仍可继续普通对话。"""
+    async def _recall_memories(
+        self, query: str, system: str, tools: list[dict], messages: list[dict],
+    ) -> str:
+        """按本次主请求剩余空间加入相关记忆，每次用户输入只查一次。"""
         if self.memory_store is None:
             return system
         try:
@@ -290,8 +306,7 @@ class Agent:
         combined = with_summary(
             system + self.verification.context() + self.plan.context(), self.context_summary,
         )
-        view = self._main_views(self.messages)
-        used = estimate_context(view.deduplicated, combined, tools, self.settings.max_tokens)
+        used = estimate_context(messages, combined, tools, self.settings.max_tokens)
         if used > self.settings.context_budget and self.settings.auto_compact:
             # 历史本来就需压缩，先确保当前输入能放下，再由 _prepare_context 校验全部内容。
             used = estimate_context(self.messages[-1:], combined, tools, self.settings.max_tokens)
@@ -339,12 +354,15 @@ class Agent:
         elif isinstance(self.registry.get("SkipExtraTests"), SkipExtraTestsTool):
             self.registry.unregister("SkipExtraTests")
         with span("prepare") as preparation:
+            views = self._main_views(self.messages)
             base_system = self._system_prompt()
-            tool_schemas = tools_to_api_schema(self.main_tools)
+            tool_schemas = tools_to_api_schema(self._request_tools(views))
             preparation.data["tools"] = len(tool_schemas)
         if self.memory_store is not None:
             with span("memory"):
-                base_system = await self._recall_memories(query, base_system, tool_schemas)
+                base_system = await self._recall_memories(
+                    query, base_system, tool_schemas, views.deduplicated,
+                )
         verify_memory = self.memory_store is not None and requests_memory_write(query)
         # 只认这次用户输入之后的真实写入结果，旧会话里的成功记录不能用作凭据。
         memory_writes: list[bool] = []
@@ -364,10 +382,16 @@ class Agent:
         while turns < self.settings.max_turns:
             # 第 2 步，每次都读取最新状态。上次 pytest 失败时，报错在 messages 里，
             # check.context() 会提醒模型根据报错修复，并按原范围复测。
-            tool_schemas = tools_to_api_schema(self.main_tools)
+            if turns:
+                views = self._main_views(self.messages)
+                tool_schemas = tools_to_api_schema(self._request_tools(views))
             system_prompt, request_messages, output_limit = await self._prepare_context(
-                base_system + check.context(), tool_schemas,
+                base_system + check.context(), tool_schemas, views=views,
             )
+            # 自动摘要可能移除了部分原文，只把剩余历史中的引用交给本次工具调用。
+            if self.messages is not views.original:
+                views = self._main_views(self.messages)
+                tool_schemas = tools_to_api_schema(self._request_tools(views))
             turns += 1
             self._turn_count += 1
 
@@ -426,7 +450,14 @@ class Agent:
 
             # 只在这批工具产生新的测试失败时提示用户，避免模型每读一次文件就重复提示。
             previous_failures = check.failures
-            tool_results = await self._execute_tools(response.tool_uses)
+            # 恢复工具仅在当前批次可读，异常或取消时也要释放原文引用。
+            if views.recall:
+                self.registry.register(views.recall)
+            try:
+                tool_results = await self._execute_tools(response.tool_uses)
+            finally:
+                if views.recall:
+                    self.registry.unregister(views.recall.name)
             self.messages.append(make_tool_result_message(tool_results))
             if check.stop_reason:
                 annotate(status=check.stop_reason)
@@ -877,14 +908,19 @@ class Agent:
         if self.settings.prune_search_results:
             listed = prune_search_results(messages, self.settings.working_dir)
         baseline = self._read_view(listed)
-        if self.settings.prune_tool_results:
-            candidate = prune_tool_results(listed, self.settings.tool_prune_protect_tokens)
+        if self.settings.prune_tool_results and RecallToolResultTool.name not in self.registry:
+            candidate, outputs = prune_tool_results(listed, self.settings.tool_prune_protect_tokens)
             if candidate is not listed:
                 # 两边都做读取去重，避免把本来就能省下的重复行计入批量清理的收益。
                 reduced = self._read_view(candidate)
-                saved = estimate_message_tokens(baseline) - estimate_message_tokens(reduced)
+                saved = (
+                    estimate_message_tokens(baseline) - estimate_message_tokens(reduced)
+                    - RECALL_TOOL_TOKENS
+                )
                 if saved >= self.settings.tool_prune_min_tokens:
-                    return _MainViews(messages, listed, baseline, candidate, reduced)
+                    # 未达标的候选不会向模型提供引用或恢复工具。
+                    recall = RecallToolResultTool(outputs)
+                    return _MainViews(messages, listed, baseline, candidate, reduced, recall)
         return _MainViews(messages, listed, baseline, listed, baseline)
 
     def _retention_starts(self, view: list[dict], keep_recent: int | None = None) -> list[int]:
@@ -896,7 +932,7 @@ class Agent:
         return retention_starts(view, self.settings.compact_keep_recent)
 
     async def _prepare_context(
-        self, system: str, tools: list[dict],
+        self, system: str, tools: list[dict], *, views: _MainViews | None = None,
     ) -> tuple[str, list[dict[str, Any]], int]:
         """为本次主请求选好提示词、消息和输出上限，优先保留本轮完整输入。"""
         self.settings.validate_context_settings()
@@ -924,7 +960,7 @@ class Agent:
             return combined, self._with_user_quotes(request, budget - used - limit), limit
 
         # 先在本地精简工具结果，再决定是否需要摘要。
-        views = self._main_views(self.messages)
+        views = views or self._main_views(self.messages)
         view = views.deduplicated
         estimate = input_size(view) + output
         if estimate <= budget:
@@ -1001,7 +1037,8 @@ class Agent:
         )
         if count:
             with span(kind, target=target, count=count) as event:
-                event.data["saved_tokens"] = size(original) - size(view)
+                overhead = RECALL_TOOL_TOKENS if kind == "tool_prune" else 0
+                event.data["saved_tokens"] = size(original) - size(view) - overhead
 
     def _report_output_limit(self, target: str, configured: int, limit: int) -> None:
         """记录本次临时让给输入的输出空间，提示用户设置本身没有改变。"""
@@ -1039,7 +1076,8 @@ class Agent:
         本函数不写数据库；由 UI 在手动摘要成功后或用户任务正常返回后保存。
         """
         self.settings.validate_context_settings()
-        view = self._main_views(self.messages).deduplicated
+        views = self._main_views(self.messages)
+        view = views.deduplicated
         starts = self._retention_starts(view, keep_recent)
         with span("summary", mode="manual"):
             if not starts or starts[0] == 0:
@@ -1054,7 +1092,7 @@ class Agent:
                 system = self._system_prompt()
             system += self.plan.context()
             if tools is None:
-                tools = tools_to_api_schema(self.main_tools)
+                tools = tools_to_api_schema(self._request_tools(views))
             request = await self._summarize_history(
                 view, starts, system, tools, require_budget=require_budget,
             )

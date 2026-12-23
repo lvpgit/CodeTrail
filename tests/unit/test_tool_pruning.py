@@ -5,7 +5,7 @@ from copy import deepcopy
 
 import pytest
 
-from codetrail.agent import Agent, make_user_message
+from codetrail.agent import RECALL_TOOL_TOKENS, Agent, make_user_message
 from codetrail.compaction import estimate_context, estimate_message_tokens, estimate_tool_tokens
 from codetrail.history import validate_history
 from codetrail.tool_pruning import OMITTED_OUTPUT, prune_tool_results
@@ -42,11 +42,12 @@ def test_recent_turns_and_token_boundary():
     original = deepcopy(messages)
     assert estimate_tool_tokens("新" * 700) == 700
     assert estimate_tool_tokens('a"\n') == 2  # JSON 转义后为 5 字节。
-    view = prune_tool_results(messages, 701)
-    assert view[2]["content"][0]["content"] == OMITTED_OUTPUT
+    view, outputs = prune_tool_results(messages, 701)
+    assert view[2]["content"][0]["content"].startswith(OMITTED_OUTPUT)
+    assert list(outputs.values()) == ["最早" * 500]
     assert view[3:] == original[3:]
-    view = prune_tool_results(messages, 700)
-    assert view[6]["content"][0]["content"] == OMITTED_OUTPUT
+    view, _ = prune_tool_results(messages, 700)
+    assert view[6]["content"][0]["content"].startswith(OMITTED_OUTPUT)
     assert view[7:] == original[7:]
     assert messages == original
     assert validate_history(view) == validate_history(messages)
@@ -68,9 +69,10 @@ def test_protected_tool_and_error_survive_reordered_batch(name):
         make_user_message("查资料"), call, result, text_reply(),
         *tool_turn("Grep", "x" * 300), *recent(),
     ]
-    view = prune_tool_results(history, 100)
+    view, _ = prune_tool_results(history, 100)
     blocks = view[2]["content"]
-    assert [b["tool_use_id"] for b in blocks if b["content"] == OMITTED_OUTPUT] == ["e", "b"]
+    omitted = [b["tool_use_id"] for b in blocks if b["content"].startswith(OMITTED_OUTPUT)]
+    assert omitted == ["e", "b"]
     assert blocks[-1] == result["content"][-1]
     validate_history(view)
 
@@ -82,7 +84,8 @@ def test_protected_and_interrupted_turns_do_not_consume_protection():
         *tool_turn("Grep", "y" * 3000),
         *tool_turn("LoadSkill", "z" * 3000), *recent(),
     ]
-    assert prune_tool_results(history, 1000) is history
+    view, outputs = prune_tool_results(history, 1000)
+    assert view is history and not outputs
 
 
 async def test_minimum_is_net_savings_for_the_entire_batch(settings, mock_registry):
@@ -94,8 +97,11 @@ async def test_minimum_is_net_savings_for_the_entire_batch(settings, mock_regist
         *tool_turn("CustomTool", "丙" * 6000), *recent(),
     ]
     assert settings.tool_prune_protect_tokens == 6000 and settings.tool_prune_min_tokens == 2000
-    candidate = prune_tool_results(agent.messages, 6000)
-    saved = estimate_message_tokens(agent.messages) - estimate_message_tokens(candidate)
+    candidate, _ = prune_tool_results(agent.messages, 6000)
+    saved = (
+        estimate_message_tokens(agent.messages) - estimate_message_tokens(candidate)
+        - RECALL_TOOL_TOKENS
+    )
     assert 650 < saved < 1150
     settings.tool_prune_min_tokens = saved + 1
     with span("task") as root:
@@ -108,7 +114,10 @@ async def test_minimum_is_net_savings_for_the_entire_batch(settings, mock_regist
     event, = root.children
     assert event.kind == "tool_prune"
     # 轨迹按完整请求取整，清理门槛只按消息取整，两者最多相差一个 Token。
-    delta = estimate_context(agent.messages, "sys", [], 0) - estimate_context(sent, "sys", [], 0)
+    delta = (
+        estimate_context(agent.messages, "sys", [], 0) - estimate_context(sent, "sys", [], 0)
+        - RECALL_TOOL_TOKENS
+    )
     assert abs(delta - saved) <= 1
     assert event.data == {"target": "main", "count": 2, "saved_tokens": delta}
 
@@ -167,7 +176,7 @@ async def test_summary_uses_original_and_rechecks_remaining_savings(settings, mo
     """摘要读到旧结果原文，切分后剩余结果单独不达标时，主请求也保留它。"""
     settings.compact_recent_tokens = 0
     settings.tool_prune_protect_tokens = 100
-    settings.tool_prune_min_tokens = 600
+    settings.tool_prune_min_tokens = 500
     settings.summary_max_tokens = 128
     client = MockAPIClient([make_text_response("早期工作已完成")])
     agent = Agent(settings, mock_registry, client=client)

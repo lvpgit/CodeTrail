@@ -1,5 +1,6 @@
 """按工具输出占用的空间挑出较早的结果，只在主请求副本中省略正文。"""
 
+import hashlib
 from collections.abc import Iterator
 
 from codetrail.compaction import estimate_tool_tokens
@@ -9,9 +10,15 @@ from codetrail.history import validate_history
 _PROTECTED = {
     "AskUser", "LoadSkill", "TodoWrite", "Task", "SaveMemory", "SearchMemory",
     "Edit", "Write", "RunExtraTests", "SkipExtraTests", "ReportTestConflict",
-    "Glob", "ListDir",
+    "Glob", "ListDir", "RecallToolResult",
 }
-OMITTED_OUTPUT = "[Older tool output omitted. Do not repeat side effects to recover it.]"
+OMITTED_OUTPUT = "[Older tool output omitted."
+
+
+def _result_ref(block: dict) -> str:
+    """为同一份历史结果生成稳定引用，避免不同轮复用调用 ID 时读到另一份正文。"""
+    data = block["tool_use_id"] + "\0" + block["content"]
+    return hashlib.blake2s(data.encode("utf-8"), digest_size=8).hexdigest()
 
 
 def _eligible(call: dict, result: dict) -> bool:
@@ -43,14 +50,16 @@ def _older_results(messages: list[dict]) -> Iterator[tuple[int, int]]:
                     yield i, j
 
 
-def prune_tool_results(messages: list[dict], protect_tokens: int) -> list[dict]:
-    """保留最近两轮和额外的近期工具输出，返回省略更早结果的候选副本。
+def prune_tool_results(
+    messages: list[dict], protect_tokens: int,
+) -> tuple[list[dict], dict[str, str]]:
+    """返回省略旧正文的候选消息和可按引用读回的原文，保留最近两轮及近期工具输出。
 
     调用方还会比较读取去重后的净收益，决定是否采用这批省略。
     """
     view = messages
+    outputs = {}
     protected = 0
-    note_tokens = estimate_tool_tokens(OMITTED_OUTPUT)
     for i, j in _older_results(messages):
         message = messages[i]
         block = message["content"][j]
@@ -59,12 +68,15 @@ def prune_tool_results(messages: list[dict], protect_tokens: int) -> list[dict]:
         if protected < protect_tokens:
             protected += tokens
             continue
-        if tokens <= note_tokens:
+        ref = _result_ref(block)
+        note = f"{OMITTED_OUTPUT} Use RecallToolResult ref={ref}, {len(block['content'])} chars.]"
+        if tokens <= estimate_tool_tokens(note):
             continue
+        outputs[ref] = block["content"]
         # 只复制需要改写的消息和结果块，原始历史仍可供摘要、会话保存使用。
         if view is messages:
             view = messages.copy()
         if view[i] is message:
             view[i] = {**message, "content": message["content"].copy()}
-        view[i]["content"][j] = {**block, "content": OMITTED_OUTPUT}
-    return view
+        view[i]["content"][j] = {**block, "content": note}
+    return view, outputs
