@@ -57,6 +57,8 @@ python -m evals.verifier --list
 | 第 8 轮后检查压缩，随后继续对话 | `summary` | `summary-current` |
 | 每次请求按预算判断是否自动摘要 | `automatic` | `automatic-current` |
 
+为复现原有实验，[题库清单](datasets/context-comparison/manifest.json)固定使用 32,000 Token 总预算和 8,192 Token 主模型输出预留。日常运行的 512K 预算不影响这组对照。
+
 早期组按 12 条消息选择近期完整交互。当前组按 6,000 Token 保留近期交互，最多另保留 512 Token 用户原话，并开启读取去重、旧列表省略、通用清理与按需召回。
 
 例如，[登记发布](datasets/context-comparison/tasks/archive-cleanup.json)只需第二份日志的审批结论，可以省略第一份日志。[归档追问](datasets/context-comparison/tasks/archive-recall.json)又要第一份日志的构建编号，交卷时禁止重新读取磁盘。离线脚本发现省略提示后会使用实际引用请求原文，真实运行由模型决定如何回答。

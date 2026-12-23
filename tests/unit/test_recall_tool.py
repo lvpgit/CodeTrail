@@ -19,8 +19,8 @@ def history():
     """构造两份复用同一调用 ID 的外部查询结果，后续的搜索结果单独占满保护额度。"""
     return [
         *tool_turn("mcp_orders_query", "甲" * PAGE_SIZE + "历史订单已关闭"),
-        *tool_turn("mcp_orders_query", "乙" * 1200),
-        *tool_turn("Grep", "丙" * 6000),
+        *tool_turn("mcp_orders_query", "乙" * 4200),
+        *tool_turn("Grep", "丙" * 20_000),
         make_user_message("稍等"), text_reply(),
     ]
 
@@ -100,7 +100,8 @@ async def test_cleared_or_disabled_history_has_no_recall_schema(settings, monkey
 async def test_summary_expires_removed_outputs_before_request(settings, monkeypatch):
     """自动摘要取走旧查询后，紧接着的请求不再带过期引用或恢复工具。"""
     monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *a, **kw: "sys")
-    settings.context_budget = 10500
+    # 保留最近的搜索结果时能放下请求，再带上旧回复时需要摘要。
+    settings.context_budget = 24_500
     settings.compact_recent_tokens = 0
     settings.compact_keep_recent = 7
     settings.summary_max_tokens = 256

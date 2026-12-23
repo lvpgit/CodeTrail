@@ -19,11 +19,11 @@ from pathlib import Path
 DEFAULT_MODEL: str = "qwen-plus"
 """未指定其他模型时使用的默认模型。"""
 
-DEFAULT_MAX_TOKENS: int = 8192
+DEFAULT_MAX_TOKENS: int = 32_768
 """主模型和子 Agent 未指定其他上限时允许的最大输出 Token 数。"""
 
-DEFAULT_VERIFIER_MAX_TOKENS = 8192
-DEFAULT_VERIFIER_RETRY_MAX_TOKENS = 16384
+DEFAULT_VERIFIER_MAX_TOKENS = 16_384
+DEFAULT_VERIFIER_RETRY_MAX_TOKENS = 32_768
 
 DEFAULT_SUMMARY_MAX_TOKENS: int = 8192
 """摘要请求的最大输出 Token 数，独立于正常回答上限配置。"""
@@ -60,7 +60,7 @@ def validate_context_int(key: str, value: int) -> None:
 
 @dataclass
 class Settings:
-    """运行时配置，由环境变量、配置文件和 CLI 参数共同确定。
+    """保存本次运行使用的模型、请求预算、工具和权限设置。
 
     构造阶段可修改；运行期间界面也可能更新自动批准等设置。
     """
@@ -83,20 +83,20 @@ class Settings:
     prune_search_results: bool = True
     # 通用清理独立于历史摘要。最近两轮之外再保护一段工具输出，收益足够才批量省略。
     prune_tool_results: bool = True
-    tool_prune_protect_tokens: int = 6000
-    tool_prune_min_tokens: int = 2000
-    context_budget: int = 32000
+    tool_prune_protect_tokens: int = 20_000
+    tool_prune_min_tokens: int = 5_000
+    context_budget: int = 524_288
     summary_max_tokens: int = DEFAULT_SUMMARY_MAX_TOKENS
     verifier_max_tokens: int = DEFAULT_VERIFIER_MAX_TOKENS
     verifier_retry_max_tokens: int = DEFAULT_VERIFIER_RETRY_MAX_TOKENS
     # 摘要时从最新交互往前保留原文。设为 0 时改用下面的消息条数目标。
-    compact_recent_tokens: int = 6000
+    compact_recent_tokens: int = 20_000
     compact_keep_recent: int = 12
     # 从已摘要的交互中保留少量原话，含发送时的说明文字和消息开销。
-    compact_user_tokens: int = 512
+    compact_user_tokens: int = 4_096
     # 常驻和关键词命中的记忆共享数量、估算 Token 两个上限。
     memory_top_k: int = 5
-    memory_max_tokens: int = 1000
+    memory_max_tokens: int = 2_000
     # MCP 只从 JSON 配置加载，连接在运行入口创建，不写入会话快照。
     mcp_servers: dict = field(default_factory=dict)
 

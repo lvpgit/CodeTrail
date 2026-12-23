@@ -353,8 +353,8 @@ async def test_restored_history_reaches_real_sdk_http_payload(make_repl, setting
 
         async def inputs():
             yield "What did I ask before?"
-            # 退出前用同一客户端发起摘要请求。
-            repl.agent.messages = state_for("older context " * 200).messages * 8
+            # 让历史超过近期原文预算，确认退出前同一客户端还会发出摘要请求。
+            repl.agent.messages = state_for("older context " * 650).messages * 8
             assert await repl.agent.summarize_history()
             yield None
 

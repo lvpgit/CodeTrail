@@ -6,14 +6,14 @@ from evals.experiments.groups import CURRENT_VARIANTS, configure_context
 from evals.experiments.selection import select_cases
 from evals.framework.graders import dialogue_checks
 from evals.framework.replay import ReplayClient
+from evals.framework.runtime import load_settings
 from evals.run import main, parser_for
-
-from codetrail.config.settings import Settings
 
 
 def test_comparison_keeps_same_trigger_in_each_pair():
-    """同题两组使用相同的压缩触发方式，只有当前组开启原话、近期预算和三类清理。"""
-    cases = select_cases(parser_for().parse_args(["--dataset", "context-comparison"]))
+    """确认两组沿用题库的固定预算，只有当前组开启原话、近期预算和三类清理。"""
+    args = parser_for().parse_args(["--dataset", "context-comparison"])
+    cases = select_cases(args)
     assert len(cases) == len({c.task.id for c in cases}) == 12
     for case in cases:
         fixed = any(e.compact for e in case.task.history)
@@ -21,8 +21,12 @@ def test_comparison_keeps_same_trigger_in_each_pair():
         assert baseline == ("summary" if fixed else "automatic")
         assert current == CURRENT_VARIANTS[baseline]
         for group in case.variants:
-            local = Settings()
+            local = load_settings(args)
             configure_context(local, group)
+            assert (local.context_budget, local.max_tokens, local.summary_max_tokens) == (
+                32_000, 8192, 8192,
+            )
+            assert (local.tool_prune_protect_tokens, local.tool_prune_min_tokens) == (6000, 2000)
             assert local.auto_compact == (not fixed)
             enabled = group == current
             assert local.compact_keep_recent == 12

@@ -6,10 +6,19 @@ from codetrail.config.files import CodeTrailConfig, set_config_value
 from codetrail.config.settings import Settings
 
 
+def test_default_request_budgets():
+    """确认长任务预留主模型的输出空间，摘要与记忆各自使用独立上限。"""
+    settings = Settings()
+    assert settings.context_budget == 524_288
+    assert settings.max_tokens == 32_768
+    assert settings.summary_max_tokens == 8192
+    assert settings.memory_max_tokens == 2000
+
+
 def test_verifier_limits_are_independent_and_follow_config_priority(monkeypatch, tmp_path):
     """分别覆盖首次和重试上限，确认项目配置优先且不影响主模型或摘要。"""
     default = Settings(max_tokens=500)
-    assert (default.verifier_max_tokens, default.verifier_retry_max_tokens) == (8192, 16384)
+    assert (default.verifier_max_tokens, default.verifier_retry_max_tokens) == (16_384, 32_768)
     monkeypatch.setenv("CODETRAIL_MAX_TOKENS", "500")
     monkeypatch.setenv("CODETRAIL_SUMMARY_MAX_TOKENS", "600")
     monkeypatch.setenv("CODETRAIL_VERIFIER_MAX_TOKENS", "700")
@@ -27,7 +36,7 @@ def test_verifier_limits_are_independent_and_follow_config_priority(monkeypatch,
 
 def test_quote_budget_default_env_and_command(monkeypatch, tmp_path):
     """确认环境变量能调整原话预算，项目设置的 0 能覆盖环境变量。"""
-    assert Settings().compact_user_tokens == 512
+    assert Settings().compact_user_tokens == 4096
     monkeypatch.setenv("CODETRAIL_COMPACT_USER_TOKENS", "320")
     settings = Settings.from_env()
     assert settings.compact_user_tokens == 320
@@ -51,7 +60,7 @@ def test_retention_default_and_env(monkeypatch):
     """检查近期原文的默认目标和旧条数配置可以分别调整。"""
     monkeypatch.delenv("CODETRAIL_COMPACT_KEEP_RECENT", raising=False)
     monkeypatch.delenv("CODETRAIL_COMPACT_RECENT_TOKENS", raising=False)
-    assert Settings.from_env().compact_recent_tokens == 6000
+    assert Settings.from_env().compact_recent_tokens == 20_000
     assert Settings().compact_keep_recent == 12
     assert Settings.from_env().compact_keep_recent == 12
     monkeypatch.setenv("CODETRAIL_COMPACT_KEEP_RECENT", "20")

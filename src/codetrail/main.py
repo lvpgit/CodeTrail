@@ -14,7 +14,7 @@ from pathlib import Path
 import click
 
 from codetrail import __version__
-from codetrail.config.settings import Settings, load_dotenv
+from codetrail.config.settings import DEFAULT_MAX_TOKENS, Settings, load_dotenv
 
 # ============================================================================
 # CLI 定义
@@ -31,7 +31,7 @@ from codetrail.config.settings import Settings, load_dotenv
     "--max-tokens",
     default=None,
     type=int,
-    help="Max output tokens per main or sub-agent response (default 8192).",
+    help=f"Max output tokens per main or sub-agent response (default {DEFAULT_MAX_TOKENS}).",
 )
 @click.option(
     "--max-turns",

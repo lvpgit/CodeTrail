@@ -42,15 +42,15 @@ def test_truncated_review_retries_generation_without_retesting_or_relaxing_deliv
     assert row["reason"] == "delivery" and row["reply_kind"] == "done_with_text"
     assert row["model_calls"] == 6 and row["verifier_retries"] == 1
     reviews = [event for event in row["trace"] if event.get("role") == "verifier"]
-    assert [e["max_tokens"] for e in reviews] == [8192, 16384]
+    assert [e["max_tokens"] for e in reviews] == [16_384, 32_768]
     assert [e["stop"] for e in reviews] == ["max_tokens", "tool_use"]
     assert [(e["input_tokens"], e["output_tokens"]) for e in reviews] == [(10, 5), (20, 8)]
     assert row["extra_runs"] == 1 and row["extra_retries"] == 0
     assert row["checks"]["public_tests"] and row["checks"]["hidden_tests"]
     summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
     assert summary["overall"]["verifier_retries"] == 1
-    assert summary["run"]["verifier_max_tokens"] == 8192
-    assert summary["run"]["verifier_retry_max_tokens"] == 16384
+    assert summary["run"]["verifier_max_tokens"] == reviews[0]["max_tokens"]
+    assert summary["run"]["verifier_retry_max_tokens"] == reviews[1]["max_tokens"]
     assert "截断重试" in (folder / "report.md").read_text(encoding="utf-8")
 
 

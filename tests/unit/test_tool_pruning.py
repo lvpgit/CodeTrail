@@ -98,10 +98,10 @@ async def test_minimum_is_net_savings_for_the_entire_batch(settings, mock_regist
     agent.messages = [
         *tool_turn("Grep", "甲" * 500),
         *tool_turn("mcp_sales_query", "乙" * 650),
-        *tool_turn("CustomTool", "丙" * 6000), *recent(),
+        *tool_turn("CustomTool", "丙" * settings.tool_prune_protect_tokens), *recent(),
     ]
-    assert settings.tool_prune_protect_tokens == 6000 and settings.tool_prune_min_tokens == 2000
-    candidate, _ = prune_tool_results(agent.messages, 6000)
+    assert settings.tool_prune_protect_tokens == 20_000 and settings.tool_prune_min_tokens == 5000
+    candidate, _ = prune_tool_results(agent.messages, settings.tool_prune_protect_tokens)
     saved = (
         estimate_message_tokens(agent.messages) - estimate_message_tokens(candidate)
         - RECALL_TOOL_TOKENS
@@ -134,9 +134,9 @@ async def test_pruning_fits_without_summary_and_can_be_disabled(
     client = MockAPIClient([make_text_response("继续")])
     agent = Agent(settings, mock_registry, client=client)
     history = [
-        *tool_turn("mcp_sales_query", "甲" * 1500),
-        *tool_turn("Grep", "乙" * 1000),
-        *tool_turn("CustomTool", "丙" * 6000),
+        *tool_turn("mcp_sales_query", "甲" * 3500),
+        *tool_turn("Grep", "乙" * 3000),
+        *tool_turn("CustomTool", "丙" * 20_000),
         make_user_message("稍等"), text_reply(),
     ]
     agent.messages = deepcopy(history)
@@ -148,7 +148,7 @@ async def test_pruning_fits_without_summary_and_can_be_disabled(
         await agent.run(query)
     assert len(client.requests) == 1
     sent = str(client.requests[0]["messages"])
-    assert sent.count(OMITTED_OUTPUT) == 2 and "丙" * 6000 in sent
+    assert sent.count(OMITTED_OUTPUT) == 2 and "丙" * 20_000 in sent
     assert sum(s.kind == "tool_prune" for s in root.children) == 1
     snapshot = agent.export_state()
     assert snapshot.messages[:len(history)] == history

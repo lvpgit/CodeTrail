@@ -118,7 +118,8 @@ async def test_mandatory_retry_discards_partial_output_and_keeps_approval(settin
     with span("chat") as trace:
         answer = await agent.run("/verify --extra 检查函数")
     first, retry = agent.client.requests[1:3]
-    assert (first["max_tokens"], retry["max_tokens"]) == (8192, 16384)
+    assert first["max_tokens"] == settings.verifier_max_tokens
+    assert retry["max_tokens"] == settings.verifier_retry_max_tokens
     assert agent.client.requests[0]["max_tokens"] == settings.max_tokens == 1024
     assert first["messages"] == retry["messages"] and first["tools"] == retry["tools"]
     assert "only one" in retry["system"] and "highest-risk gap" in retry["system"]
