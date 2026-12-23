@@ -37,6 +37,7 @@ def load_settings(args: argparse.Namespace) -> Settings:
     for key in (
         "context_budget", "max_tokens", "summary_max_tokens",
         "compact_keep_recent", "compact_recent_tokens", "compact_user_tokens",
+        "tool_prune_protect_tokens", "tool_prune_min_tokens",
     ):
         if key in config:
             setattr(settings, key, config[key])

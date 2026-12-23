@@ -47,3 +47,23 @@ python -m evals.verifier --list
 | 单独评估补测质量 | [独立实验入口](experiments/verifier/run.py)让同一份补测分别检查正确版和缺陷版 |
 
 `pilots/` 保存阶段性实验代码。`--pilot` 只选清单里标为试跑的题目。两者可以独立使用。
+
+## 比较早期摘要和当前上下文策略
+
+[整体对照清单](datasets/context-comparison/manifest.json)复用 10 道旧题，另有两道双日志题。目标是检查同样的交付要求下，当前策略能否减少整段会话用量。每题只有两组，同一组别用当前代码切换策略开关，共用预算管理和长文件预览逻辑。
+
+| 触发方式 | 早期组 | 当前组 |
+| --- | --- | --- |
+| 第 8 轮后检查压缩，随后继续对话 | `summary` | `summary-current` |
+| 每次请求按预算判断是否自动摘要 | `automatic` | `automatic-current` |
+
+早期组按 12 条消息选择近期完整交互。当前组按 6,000 Token 保留近期交互，最多另保留 512 Token 用户原话，并开启读取去重、旧列表省略、通用清理与按需召回。
+
+例如，[登记发布](datasets/context-comparison/tasks/archive-cleanup.json)只需第二份日志的审批结论，可以省略第一份日志。[归档追问](datasets/context-comparison/tasks/archive-recall.json)又要第一份日志的构建编号，交卷时禁止重新读取磁盘。离线脚本发现省略提示后会使用实际引用请求原文，真实运行由模型决定如何回答。
+
+```powershell
+python -m evals.run --dataset context-comparison --list
+python -m evals.run --dataset context-comparison --concurrency 3
+```
+
+先看完整通过数和最终交付，再看同题双方均通过的用量差。离线只估算输入，无法证明模型会自主召回。真实对照在第二条命令后追加 `--live --model deepseek-v4.1-flash-1017`，会产生费用。

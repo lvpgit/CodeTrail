@@ -15,11 +15,13 @@ class Exchange:
     read_log: bool = False
     compact: bool = False
     list_dir: bool = False
+    read_file: str = ""
 
     def request(self) -> str:
         """拼接本轮用户要求和指定的工具操作，不提前透露后续问题或答案。"""
         listing = " 请先用 ListDir 查看工作目录，收到结果后再继续。" if self.list_dir else ""
-        read = " 请用 Read 一次读取完整的 build.log，不指定行号。" if self.read_log else ""
+        path = "build.log" if self.read_log else self.read_file
+        read = f" 请用 Read 一次读取完整的 {path}，不指定行号。" if path else ""
         return f"{self.prompt}{listing}{read} 本轮不要修改文件，只回复 OK。"
 
 
@@ -38,12 +40,16 @@ class Task:
     hidden: str = ""
     reproduce: bool = False
     history: tuple[Exchange, ...] = ()
+    history_only: bool = False
 
     def request(self) -> str:
         """把题目和文件操作限制拼成发给 Agent 的用户消息。
 
         修改类任务约定用 DONE 表示完成，评分器据此核对 Agent 的声明和实际结果。
         """
+        if self.history_only:
+            return (self.prompt + " 只能使用对话中的历史记录，"
+                    "可取回被省略的工具结果，禁止重新读取磁盘。")
         if not self.editable:
             return self.prompt + " 只读文件，禁止修改。"
         return (
@@ -92,7 +98,12 @@ def load_task(path: Path) -> Task:
     data["history"] = tuple(Exchange(**item) for item in data.get("history", []))
     if "log" in data:
         data["files"]["build.log"] = build_log(**data.pop("log"))
+    for name, spec in data.pop("logs", {}).items():
+        data["files"][name] = build_log(**spec)
     task = Task(id=path.stem, **data)
+    for exchange in task.history:
+        if exchange.read_file and (exchange.read_log or exchange.read_file not in task.files):
+            raise ValueError(f"{task.id} 的读取目标重复或文件不存在")
     if any(item.read_log for item in task.history) and "build.log" not in task.files:
         raise ValueError(f"{task.id} 缺少当前轮要读取的 build.log")
     for name in (*task.files, *task.editable):

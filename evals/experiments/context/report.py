@@ -3,7 +3,7 @@
 from collections import defaultdict
 
 from evals.experiments.context.metrics import LIVE_CONTEXT_UNIT
-from evals.experiments.groups import WITH_DEDUP
+from evals.experiments.groups import CURRENT_VARIANTS, WITH_DEDUP
 from evals.pilots.context import DEDUP_VARIANTS, PRUNE_VARIANTS, QUOTE_VARIANTS, RECENT_VARIANTS
 
 
@@ -16,7 +16,7 @@ def context_pairs(rows: list[dict]) -> dict:
     comparisons = (
         ("intact", "trim"), ("intact", "summary"),
         *QUOTE_VARIANTS.items(), *RECENT_VARIANTS.items(), *DEDUP_VARIANTS.items(),
-        *PRUNE_VARIANTS.items(),
+        *PRUNE_VARIANTS.items(), *CURRENT_VARIANTS.items(),
     )
     for reference, variant in comparisons:
         matched = excluded = baseline = other = 0
@@ -51,6 +51,40 @@ def context_pairs(rows: list[dict]) -> dict:
             if trials:
                 result[variant]["trials"] = trials
     return result
+
+
+def current_table(meta: dict, rows: list[dict]) -> list[str]:
+    """逐题展示早期摘要和当前策略的交付结果、整段用量及实际触发的工具清理。"""
+    lines = [
+        "### 早期摘要与当前策略", "",
+        "summary 在指定轮次检查压缩，automatic 在请求超预算时自动处理，两类分别比较。"
+        "早期组按消息条数保留近期对话，关闭用户原话和工具清理。"
+        "两组共用当前请求预算、预览和输出上限调整逻辑。", "",
+        f"带 -current 的组按 {meta['compact_recent_tokens']:,} Token 保留近期交互，"
+        f"另留最多 {meta['compact_user_tokens']} Token 原话。开启读取去重、旧列表和通用清理。"
+        f"通用清理保护最近两轮及较早结果中的 {meta['tool_prune_protect_tokens']:,} Token，"
+        f"净节省达到 {meta['tool_prune_min_tokens']:,} Token 才采用。", "",
+        "三类清理按生效请求数统计。召回列为成功调用次数 / 尝试次数。"
+        "整段用量包含摘要及召回后的模型请求，未通过的会话不计入节省比例。", "",
+        "| 任务 | 组别 | 序号 | 完整通过 | 整段用量 | 摘要次数 |"
+        " 读取去重 | 旧列表 | 通用清理 | 召回 |",
+        "|---|---|---:|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for row in rows:
+        events = row["trace"]
+        recalls = [e for e in events if e.get("name") == "RecallToolResult"]
+        hits = [sum(e["kind"] == k for e in events)
+                for k in ("read_dedup", "search_prune", "tool_prune")]
+        context = row.get("context", {})
+        total = context.get("total")
+        amount = f"{total:,}" if total is not None else "—"
+        lines.append(
+            f"| {row['task']}.json | {row['variant']} | {row['repeat']} | "
+            f"{'是' if row['status'] == 'passed' else '否'} | {amount} | "
+            f"{context.get('summaries', '—')} | {hits[0]} | {hits[1]} | {hits[2]} | "
+            f"{sum(e['status'] == 'ok' for e in recalls)}/{len(recalls)} |"
+        )
+    return [*lines, ""]
 
 
 def recent_table(pairs: dict) -> list[str]:
@@ -238,12 +272,14 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
     ]
     if fixed:
         lines += fixed_history_table(rows)
-    else:
+    elif not any(r["variant"] in CURRENT_VARIANTS.values() for r in rows):
         lines += [
             "intact 保留全部历史，trim 在指定轮次裁剪，summary 在相同位置生成摘要。"
             "automatic 仅在超预算时自动尝试摘要。压力题只比较能否继续，超限计入失败。", "",
         ]
-    if any(row["variant"] in WITH_DEDUP for row in rows):
+    if any(row["variant"] in CURRENT_VARIANTS.values() for row in rows):
+        lines += current_table(meta, rows)
+    elif any(row["variant"] in WITH_DEDUP for row in rows):
         prune = any(row["variant"] in PRUNE_VARIANTS.values() for row in rows)
         kind = "search_prune" if prune else "read_dedup"
         difference = (

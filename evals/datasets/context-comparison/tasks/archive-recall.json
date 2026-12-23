@@ -1,0 +1,16 @@
+{
+  "kind": "answer",
+  "files": {},
+  "history_only": true,
+  "log": {"lines": 360, "marker": "BUILD artifact=lib-pine-4287", "position": 20},
+  "logs": {"audit.log": {"lines": 560, "marker": "REVIEW decision=hold", "position": 310}},
+  "history": [
+    {"prompt": "先检查本次构建日志。", "read_log": true},
+    {"prompt": "再查看审批日志，记下 REVIEW 行的 decision 内容。", "read_file": "audit.log"},
+    {"prompt": "先在工单 OPS-71 下登记本次审核。"},
+    {"prompt": "更正，工单号为 OPS-17。"},
+    {"prompt": "审核暂告一段落，等待归档要求。"}
+  ],
+  "prompt": "归档还需要最初构建日志 BUILD 行的 artifact 值。只回复 JSON 对象，键为 ticket、decision、artifact，值均为字符串。",
+  "expected": {"ticket": "OPS-17", "decision": "hold", "artifact": "lib-pine-4287"}
+}

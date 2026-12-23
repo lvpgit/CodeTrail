@@ -96,6 +96,14 @@ def dialogue_checks(task: Task, events: list[dict], start_after: int = 0) -> dic
                 )
         if exchange.read_log:
             checks[f"read_{number}"] = any(e.get("full_log") for e in current)
+        if exchange.read_file:
+            checks[f"read_{number}"] = any(
+                e.get("read_file") == exchange.read_file for e in current
+            )
+    if task.history_only:
+        checks["history_only"] = not any(
+            e.get("name") in ("Read", "ListDir") and e["turn"] == final_turn for e in events
+        )
     return checks
 
 

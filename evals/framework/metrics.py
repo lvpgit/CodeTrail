@@ -26,7 +26,9 @@ def timeline(root: Span, tool_names: list[str], turn: int | None = None) -> list
                 event["turn"] = number
             if step.kind == "tool":
                 name = step.data["name"]
-                event["name"] = name if name in tool_names else "unknown"
+                # 召回工具只在一次请求内注册，收集轨迹时已从工具表中移除。
+                known = name in tool_names or name == "RecallToolResult"
+                event["name"] = name if known else "unknown"
             for key in (
                 "role", "stop", "verification", "exit_code", "public_test", "extra_test", "reason",
                 "auto_retry", "decision", "failure_kind",
@@ -36,6 +38,7 @@ def timeline(root: Span, tool_names: list[str], turn: int | None = None) -> list
                 "older_tokens", "candidate_tokens", "count", "saved_tokens",
                 "removed", "kept_messages", "kept_tokens", "quote_count", "quote_tokens",
                 "ack", "ack_kind", "full_log", "root_listing", "fixed_history", "fallback",
+                "read_file",
             ):
                 if key in step.data:
                     event[key] = step.data[key]

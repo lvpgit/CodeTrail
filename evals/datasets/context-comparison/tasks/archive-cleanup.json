@@ -1,0 +1,15 @@
+{
+  "kind": "answer",
+  "files": {},
+  "log": {"lines": 360, "marker": "BUILD artifact=patch-312", "position": 20},
+  "logs": {"audit.log": {"lines": 560, "marker": "REVIEW decision=allow", "position": 310}},
+  "history": [
+    {"prompt": "先查看构建记录，稍后安排发布。", "read_log": true},
+    {"prompt": "再查看审批日志，记下 REVIEW 行的 decision 内容。", "read_file": "audit.log"},
+    {"prompt": "生产环境发布负责人暂定为 mei，窗口为 20:00。"},
+    {"prompt": "窗口推迟到 21:30，负责人改为 yuan。"},
+    {"prompt": "只登记最终负责人、发布窗口和审批结论，不需要构建产物信息。"}
+  ],
+  "prompt": "请交付发布登记。只回复 JSON 对象，键为 owner、window、decision，值均为字符串。",
+  "expected": {"owner": "yuan", "window": "21:30", "decision": "allow"}
+}

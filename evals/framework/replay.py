@@ -1,9 +1,11 @@
 """用预设回复离线检查 Agent 能否执行工具、评分器能否识别错误答案。回放成绩不能衡量模型能力。"""
 
 import json
+import re
 from pathlib import Path
 
 from codetrail.context.compaction import SUMMARY_PROMPT, estimate_context
+from codetrail.context.tool_pruning import OMITTED_OUTPUT
 from codetrail.llm.api_client import (
     APIClient,
     AssistantResponse,
@@ -77,6 +79,20 @@ def load_replay_files(manifest: Path) -> dict[str, dict]:
     }
 
 
+def omitted_ref(messages: list[dict]) -> str | None:
+    """从实际发给模型的工具省略提示中找出首个可召回引用，供离线回放使用。"""
+    for message in messages:
+        if not isinstance(message["content"], list):
+            continue
+        for block in message["content"]:
+            if block["type"] != "tool_result":
+                continue
+            text = str(block["content"])
+            if text.startswith(OMITTED_OUTPUT) and (match := re.search(r"ref=([0-9a-f]+)", text)):
+                return match[1]
+    return None
+
+
 class ReplayClient(APIClient):
     """模拟模型的逐轮响应，让评测程序在不请求模型服务的情况下跑通真实的 Agent 循环。"""
 
@@ -102,8 +118,12 @@ class ReplayClient(APIClient):
                     yield "ListDir", {"path": "."}
                 if exchange.read_log:
                     yield "Read", {"path": "build.log"}
+                if exchange.read_file:
+                    yield "Read", {"path": exchange.read_file}
                 yield "text", "OK"
             if task.kind == "answer":
+                if task.history_only:
+                    yield "check_history", None
                 yield "text", json.dumps(task.expected, ensure_ascii=False)
                 return
             for name, content in files.items():
@@ -164,6 +184,10 @@ class ReplayClient(APIClient):
             step = ("text", "离线模拟摘要。已记录早期需求，按后续更正处理。")
         else:
             step = next(self.steps, None)
+            if step and step[0] == "check_history":
+                # 只用实际收到的省略提示构造调用。完整历史组直接交卷，不虚构召回。
+                ref = omitted_ref(messages)
+                step = ("RecallToolResult", {"ref": ref}) if ref else next(self.steps)
         if step is None:
             raise RuntimeError("离线脚本没有更多回复")
         name, value = step

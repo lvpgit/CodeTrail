@@ -37,6 +37,7 @@ class TaskFileTool(BaseTool):
         self.name, self.description = tool.name, tool.description
         self.input_schema = tool.input_schema
         self.editable = set(task.editable)
+        self.required_reads = {e.read_file for e in task.history if e.read_file}
 
     @property
     def is_read_only(self) -> bool:
@@ -56,6 +57,11 @@ class TaskFileTool(BaseTool):
         if self.name == "Read" and not result.is_error and path == working_dir / "build.log":
             # 只保留是否按要求整份读取，不记录文件正文或模型的参数。
             annotate(full_log="start" not in input_data and "end" not in input_data)
+        elif self.name == "Read" and not result.is_error and self.required_reads:
+            # 只记录题面已指定的文件名，评分时可区分读取多份日志和重复读取同一份。
+            name = path.relative_to(working_dir).as_posix()
+            if name in self.required_reads and {"start", "end"}.isdisjoint(input_data):
+                annotate(read_file=name)
         return result
 
 

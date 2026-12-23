@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from time import perf_counter
 
 from codetrail.config.settings import Settings
-from evals.experiments.groups import WITH_QUOTES, WITH_RECENT
+from evals.experiments.groups import CURRENT_VARIANTS, WITH_QUOTES, WITH_RECENT
 from evals.experiments.selection import MANIFESTS
 from evals.framework.failures import FailureCase
 from evals.framework.replay import EXPECTED_FAILURES, load_replay_files
@@ -57,6 +57,8 @@ async def run_suite(args: argparse.Namespace, settings: Settings, cases: list[Ca
         dataset.update(case.path.read_bytes())
         if case.task.history:
             dataset.update(case.task.files.get("build.log", "").encode())
+            for path in sorted({e.read_file for e in case.task.history if e.read_file}):
+                dataset.update(case.task.files[path].encode())
     meta = {
         "started": now.isoformat(), "mode": "live" if args.live else "replay",
         "model": settings.model, "tasks": [c.task.id for c in cases],
@@ -88,6 +90,11 @@ async def run_suite(args: argparse.Namespace, settings: Settings, cases: list[Ca
             summary_max_tokens=settings.summary_max_tokens,
             compact_user_tokens=settings.compact_user_tokens if with_quotes else 0,
         )
+        if any(v in CURRENT_VARIANTS.values() for v in meta["variants"]):
+            meta.update(
+                tool_prune_protect_tokens=settings.tool_prune_protect_tokens,
+                tool_prune_min_tokens=settings.tool_prune_min_tokens,
+            )
     if args.dataset or args.compare_verification:
         meta["pairs"] = {c.code: c.variants for c in cases}
     total = sum(len(c.variants) for c in cases) * args.repeat

@@ -1,0 +1,37 @@
+{
+  "version": "context-comparison",
+  "repeat": 1,
+  "max_turns": 10,
+  "timeout": 300,
+  "context": {
+    "context_budget": 32000,
+    "max_tokens": 8192,
+    "summary_max_tokens": 8192,
+    "compact_keep_recent": 12,
+    "compact_recent_tokens": 6000,
+    "compact_user_tokens": 512,
+    "tool_prune_protect_tokens": 6000,
+    "tool_prune_min_tokens": 2000
+  },
+  "pilot": ["R03", "R08", "R09", "S02", "T01", "T02"],
+  "tracks": {
+    "retention": {"variants": ["summary", "summary-current"]},
+    "overflow": {"variants": ["automatic", "automatic-current"]},
+    "lookup": {"variants": ["automatic", "automatic-current"]},
+    "archive": {"variants": ["automatic", "automatic-current"]}
+  },
+  "cases": [
+    {"code": "R03", "track": "retention", "path": "../context-recent/tasks/incident-180-1.json", "role": "regression"},
+    {"code": "R04", "track": "retention", "path": "../context-recent/tasks/incident-850-1.json", "role": "regression"},
+    {"code": "R05", "track": "retention", "path": "../context-recent/tasks/incident-180-3.json", "role": "regression"},
+    {"code": "R06", "track": "retention", "path": "../context-recent/tasks/incident-850-3.json", "role": "regression"},
+    {"code": "R07", "track": "retention", "path": "../context-recent/tasks/incident-180-5.json", "role": "regression"},
+    {"code": "R08", "track": "retention", "path": "../context-recent/tasks/incident-850-5.json", "role": "regression"},
+    {"code": "R09", "track": "overflow", "path": "../context-recent/tasks/sync-cutover.json", "role": "regression"},
+    {"code": "R10", "track": "overflow", "path": "../context-recent/tasks/export-retry.json", "role": "regression"},
+    {"code": "S01", "track": "lookup", "path": "../context-prune/tasks/locate-build.json", "role": "regression"},
+    {"code": "S02", "track": "lookup", "path": "../context-prune/tasks/revisit-list.json", "role": "regression"},
+    {"code": "T01", "track": "archive", "path": "tasks/archive-cleanup.json", "role": "pilot"},
+    {"code": "T02", "track": "archive", "path": "tasks/archive-recall.json", "role": "pilot"}
+  ]
+}
