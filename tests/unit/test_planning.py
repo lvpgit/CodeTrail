@@ -5,14 +5,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from codetrail.agent import Agent, AgentCallbacks, make_user_message
-from codetrail.compaction import ContextBudgetError, estimate_context
-from codetrail.planning import MAX_CONTENT, MAX_TODOS, Plan
-from codetrail.prompts import tools_to_api_schema
-from codetrail.sub_agent import SubAgent
+from codetrail.context.compaction import ContextBudgetError, estimate_context
+from codetrail.core.agent import Agent, AgentCallbacks, make_user_message
+from codetrail.core.planning import MAX_CONTENT, MAX_TODOS, Plan
+from codetrail.core.sub_agent import SubAgent
+from codetrail.llm.prompts import tools_to_api_schema
+from codetrail.terminal.ui import run_single_prompt
 from codetrail.tools import create_tool_registry
 from codetrail.tools.todo_tool import TodoWriteTool
-from codetrail.ui import run_single_prompt
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 
 READ = {"content": "检查函数", "status": "in_progress"}
@@ -85,7 +85,7 @@ def test_restore_validates_before_replacing_and_isolates_subagents(settings):
 
 @pytest.mark.parametrize("manual", [False, True])
 async def test_plan_survives_compaction_without_replaying_old_tool(settings, monkeypatch, manual):
-    monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **k: "system")
+    monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *a, **k: "system")
     settings.compact_recent_tokens = 0
     settings.compact_keep_recent = 2
     settings.summary_max_tokens = 128
@@ -124,9 +124,9 @@ async def test_disabled_compaction_checks_plan_before_call(settings, mock_regist
 
 
 async def test_single_prompt_shows_progress_but_does_not_save(settings, monkeypatch, capsys):
-    monkeypatch.setattr("codetrail.ui.Path.home", lambda: settings.working_dir)
+    monkeypatch.setattr("codetrail.terminal.ui.Path.home", lambda: settings.working_dir)
     client = MockAPIClient([update("a", [READ, TEST]), make_text_response("done")])
-    monkeypatch.setattr("codetrail.agent.APIClient", lambda settings: client)
+    monkeypatch.setattr("codetrail.core.agent.APIClient", lambda settings: client)
     await run_single_prompt(settings, "work")
     out = capsys.readouterr().out
     assert "已完成 0/2" in out and "检查函数" in out and "运行回归测试" in out

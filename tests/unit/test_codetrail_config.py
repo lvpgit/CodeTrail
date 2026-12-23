@@ -13,16 +13,15 @@ from unittest.mock import patch
 
 import pytest
 
-from codetrail.config import DEFAULT_MODEL, Settings
-from codetrail.codetrail_config import (
+from codetrail.config.files import (
+    _KNOWN_FIELDS,
     CONFIG_FILENAME,
     CodeTrailConfig,
-    _KNOWN_FIELDS,
     local_config_path,
     set_config_value,
     unset_config_value,
 )
-
+from codetrail.config.settings import DEFAULT_MODEL, Settings
 
 # ---------------------------------------------------------------------------
 # 辅助函数
@@ -156,7 +155,7 @@ class TestLoad:
     """load 应合并全局和本地配置，本地配置优先。"""
 
     def test_empty_directories_return_empty_config(self, tmp_path: Path) -> None:
-        with patch("codetrail.codetrail_config.GLOBAL_CONFIG_PATH",
+        with patch("codetrail.config.files.GLOBAL_CONFIG_PATH",
                    tmp_path / "global" / CONFIG_FILENAME):
             cfg = CodeTrailConfig.load(working_dir=tmp_path)
         assert cfg.model is None
@@ -171,7 +170,7 @@ class TestLoad:
         _write_json(global_dir / CONFIG_FILENAME, {"model": "global-model", "max_turns": 20})
         _write_json(local_dir  / CONFIG_FILENAME, {"model": "local-model"})
 
-        with patch("codetrail.codetrail_config.GLOBAL_CONFIG_PATH",
+        with patch("codetrail.config.files.GLOBAL_CONFIG_PATH",
                    global_dir / CONFIG_FILENAME):
             cfg = CodeTrailConfig.load(working_dir=local_dir)
 
@@ -186,14 +185,14 @@ class TestLoad:
 
         _write_json(global_dir / CONFIG_FILENAME, {"model": "global-only"})
 
-        with patch("codetrail.codetrail_config.GLOBAL_CONFIG_PATH",
+        with patch("codetrail.config.files.GLOBAL_CONFIG_PATH",
                    global_dir / CONFIG_FILENAME):
             cfg = CodeTrailConfig.load(working_dir=local_dir)
 
         assert cfg.model == "global-only"
 
     def test_source_path_points_to_local(self, tmp_path: Path) -> None:
-        with patch("codetrail.codetrail_config.GLOBAL_CONFIG_PATH",
+        with patch("codetrail.config.files.GLOBAL_CONFIG_PATH",
                    tmp_path / "g" / CONFIG_FILENAME):
             cfg = CodeTrailConfig.load(working_dir=tmp_path)
         assert cfg._source_path == tmp_path / CONFIG_FILENAME
@@ -201,9 +200,9 @@ class TestLoad:
     def test_defaults_to_cwd_when_no_working_dir(self, tmp_path: Path) -> None:
         """未传 working_dir 时，load 应使用 Path.cwd()。"""
         with (
-            patch("codetrail.codetrail_config.GLOBAL_CONFIG_PATH",
+            patch("codetrail.config.files.GLOBAL_CONFIG_PATH",
                   tmp_path / "g" / CONFIG_FILENAME),
-            patch("codetrail.codetrail_config.Path") as MockPath,
+            patch("codetrail.config.files.Path") as MockPath,
         ):
             MockPath.cwd.return_value = tmp_path
             MockPath.home.return_value = Path.home()
@@ -440,7 +439,7 @@ class TestSetConfigValue:
 
     def test_global_flag_writes_to_global_path(self, tmp_path: Path) -> None:
         fake_global = tmp_path / ".codetrail" / CONFIG_FILENAME
-        with patch("codetrail.codetrail_config.GLOBAL_CONFIG_PATH", fake_global):
+        with patch("codetrail.config.files.GLOBAL_CONFIG_PATH", fake_global):
             path = set_config_value("model", "global-model", global_=True)
         assert path == fake_global
         data = json.loads(fake_global.read_text())

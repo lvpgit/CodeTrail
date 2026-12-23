@@ -17,8 +17,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, ClassVar
 
+from codetrail.session.tracing import annotate
 from codetrail.tools.base import BaseTool, ToolResult
-from codetrail.tracing import annotate
 from codetrail.utils import truncate_output
 
 logger = logging.getLogger("codetrail")

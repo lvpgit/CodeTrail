@@ -5,10 +5,10 @@ from argparse import Namespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from evals.verifier import main, run_trial
-from evals.verifier_cases import load_pairs
-from evals.verifier_grading import Evidence, read_evidence, verdict
-from evals.verifier_report import summarize
+from evals.experiments.verifier.cases import load_pairs
+from evals.experiments.verifier.grading import Evidence, read_evidence, verdict
+from evals.experiments.verifier.report import summarize
+from evals.experiments.verifier.run import main, run_trial
 
 from codetrail.tools import ToolResult
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
@@ -51,7 +51,7 @@ def test_rates_use_all_attempts_and_valid_pairs_separately():
 
 def test_preview_and_missing_image_never_request_a_model(capsys):
     """预览只计算请求次数，缺少隔离镜像时拒绝启动在线评测。"""
-    with patch("evals.verifier.load_settings", side_effect=AssertionError):
+    with patch("evals.experiments.verifier.run.load_settings", side_effect=AssertionError):
         assert main(["--live", "--list", "--task", "V5", "--task", "V5", "--repeat", "2"]) == 0
         assert "真实模型请求 2 次" in capsys.readouterr().out
         with pytest.raises(SystemExit):
@@ -61,9 +61,9 @@ def test_preview_and_missing_image_never_request_a_model(capsys):
 def test_calibration_failure_prevents_paid_requests(tmp_path, settings):
     """公开用例已经暴露缺陷或校准失败时，在整批请求模型前中止。"""
     with (
-        patch("evals.verifier.load_settings", return_value=settings),
-        patch("evals.verifier.calibrate", side_effect=ValueError("bad pair")),
-        patch("evals.verifier.APIClient") as client,
+        patch("evals.experiments.verifier.run.load_settings", return_value=settings),
+        patch("evals.experiments.verifier.run.calibrate", side_effect=ValueError("bad pair")),
+        patch("evals.experiments.verifier.run.APIClient") as client,
         pytest.raises(SystemExit),
     ):
         main(["--live", "--pytest-image", "image", "--task", "P5", "--output", str(tmp_path)])
@@ -79,8 +79,8 @@ async def test_review_sees_only_public_inputs_and_same_source_runs_twice(tmp_pat
     client.close = AsyncMock()
     args = Namespace(live=True, timeout=10, pytest_image="image")
     with (
-        patch("evals.verifier.APIClient", return_value=client),
-        patch("evals.verifier.run_version", side_effect=[
+        patch("evals.experiments.verifier.run.APIClient", return_value=client),
+        patch("evals.experiments.verifier.run.run_version", side_effect=[
             Evidence("passed", ["probe"], "ok"), Evidence("failed", ["probe"], "failure"),
         ]) as execute,
     ):
@@ -113,8 +113,8 @@ async def test_truncated_output_never_runs_as_a_test(tmp_path, settings):
     client = MockAPIClient([partial])
     args = Namespace(live=True, timeout=10, pytest_image="image")
     with (
-        patch("evals.verifier.APIClient", return_value=client),
-        patch("evals.verifier.run_version") as run,
+        patch("evals.experiments.verifier.run.APIClient", return_value=client),
+        patch("evals.experiments.verifier.run.run_version") as run,
     ):
         row = await run_trial(load_pairs()["P6"], "passed", settings, args, tmp_path, 1)
     assert row["status"] == "invalid" and row["reason"] == "max_tokens"

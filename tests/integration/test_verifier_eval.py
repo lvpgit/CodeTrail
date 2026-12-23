@@ -3,15 +3,15 @@
 import json
 from unittest.mock import patch
 
-from evals.verifier import main
+from evals.experiments.verifier.run import main
 
 
 def test_six_pairs_have_expected_outcomes_without_network_or_main_agent(tmp_path):
     """六组固定样本都应通过校准，回放应稳定复现检出、漏检和误拒正确实现。"""
     with (
-        patch("evals.verifier.APIClient", side_effect=AssertionError),
-        patch("codetrail.agent.Agent.run", side_effect=AssertionError),
-        patch("evals.run.load_dotenv", side_effect=AssertionError),
+        patch("evals.experiments.verifier.run.APIClient", side_effect=AssertionError),
+        patch("codetrail.core.agent.Agent.run", side_effect=AssertionError),
+        patch("evals.framework.runtime.load_dotenv", side_effect=AssertionError),
     ):
         assert main(["--output", str(tmp_path), "--concurrency", "3"]) == 0
     folder, = tmp_path.glob("*/*")

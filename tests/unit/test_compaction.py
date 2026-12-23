@@ -7,9 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from codetrail.agent import Agent, AgentCallbacks, make_user_message
-from codetrail.api_client import ThinkingBlock
-from codetrail.compaction import (
+from codetrail.context.compaction import (
     MIN_OUTPUT_RESERVE,
     SUMMARY_PROMPT,
     ContextBudgetError,
@@ -20,18 +18,20 @@ from codetrail.compaction import (
     summary_messages,
     with_summary,
 )
-from codetrail.history import compact_messages, validate_history
-from codetrail.prompts import tools_to_api_schema
-from codetrail.session_store import SessionStore
+from codetrail.context.history import compact_messages, validate_history
+from codetrail.core.agent import Agent, AgentCallbacks, make_user_message
+from codetrail.llm.api_client import ThinkingBlock
+from codetrail.llm.prompts import tools_to_api_schema
+from codetrail.session.store import SessionStore
+from codetrail.session.tracing import span
 from codetrail.tools import ToolResult
-from codetrail.tracing import span
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 from tests.unit.test_history_compaction import text_reply, tool_call, tool_results
 
 
 @pytest.fixture
 def agent(settings, mock_registry, monkeypatch):
-    monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **k: "system")
+    monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *a, **k: "system")
     settings.summary_max_tokens = 128
     settings.compact_recent_tokens = 0  # 本组按消息条数验证旧切分边界。
     settings.compact_keep_recent = 6

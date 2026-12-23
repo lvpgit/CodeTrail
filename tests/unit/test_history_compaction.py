@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from codetrail.agent import Agent, make_tool_result_message, make_user_message
+from codetrail.core.agent import Agent, make_tool_result_message, make_user_message
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 
 

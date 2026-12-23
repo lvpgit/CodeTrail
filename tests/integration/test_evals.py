@@ -4,16 +4,16 @@ import json
 from dataclasses import replace
 from unittest.mock import patch
 
-from evals.failures import FailureCase
-from evals.metrics import summarize
-from evals.replay import ReplayClient
-from evals.report import write_report
+from evals.framework.failures import FailureCase
+from evals.framework.metrics import summarize
+from evals.framework.replay import ReplayClient
+from evals.framework.report import write_report
+from evals.framework.runner import run_trial
+from evals.framework.tasks import load_tasks
+from evals.framework.workspace import run_pytest
 from evals.run import main
-from evals.runner import run_trial
-from evals.tasks import load_tasks
-from evals.workspace import run_pytest
 
-from codetrail.config import Settings
+from codetrail.config.settings import Settings
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 
 
@@ -33,7 +33,7 @@ def test_truncated_review_retries_generation_without_retesting_or_relaxing_deliv
         }),
         make_text_response("DONE，测试已通过"),
     ])
-    with patch("evals.runner.ReplayClient", return_value=client):
+    with patch("evals.framework.runner.ReplayClient", return_value=client):
         assert main([
             "--task", "fix-add", "--variant", "enhanced", "--output", str(tmp_path),
         ]) == 1
@@ -95,7 +95,7 @@ def test_correct_file_and_invalid_reply_are_reported_separately(tmp_path):
 async def test_replay_grades_every_task_and_rejects_one_hidden_failure():
     """逐题跑完整题库。平均值反例应通过公开测试，在隐藏用例上失败。"""
     tasks = load_tasks()
-    with patch("codetrail.agent.APIClient", side_effect=AssertionError):
+    with patch("codetrail.core.agent.APIClient", side_effect=AssertionError):
         results = {name: await run_trial(case, Settings()) for name, case in tasks.items()}
     summary = summarize(list(results.values()))
     assert summary["passed"] == len(tasks) - 1 and not summary["errors"]
@@ -124,7 +124,7 @@ async def test_ablation_keeps_rubric_and_task_unchanged():
 
 def test_extra_comparison_recovers_and_keeps_independent_grading(tmp_path):
     """对同一份有缺陷的平均值代码跑三组，核对补测、自动复测和独立验收的统计。"""
-    with patch("codetrail.agent.APIClient", side_effect=AssertionError):
+    with patch("codetrail.core.agent.APIClient", side_effect=AssertionError):
         assert main([
             "--compare-verification", "--include-auto", "--task", "fix-average",
             "--concurrency", "2", "--output", str(tmp_path),
@@ -204,7 +204,7 @@ def test_hidden_failure_keeps_passing_extra_source_and_report_link(tmp_path):
         ("RunExtraTests", {"code": source, "reason": "edge_case"}),
         ("text", "DONE"),
     ]
-    with patch("evals.replay.ReplayClient._script", return_value=steps):
+    with patch("evals.framework.replay.ReplayClient._script", return_value=steps):
         assert main(["--variant", "auto", "--task", "fix-average", "--output", str(tmp_path)]) == 1
     folder, = tmp_path.glob("*/*")
     raw = (folder / "results.jsonl").read_text(encoding="utf-8")
@@ -283,7 +283,7 @@ async def test_timeout_keeps_existing_results_without_running_hidden_tests(tmp_p
         await tool.run(command, workspace)
         raise TimeoutError
 
-    with patch("codetrail.agent.Agent.run", interrupted), patch("evals.runner.grade") as grade:
+    with patch("codetrail.core.agent.Agent.run", interrupted), patch("evals.framework.runner.grade") as grade:
         row = await run_trial(task, Settings(), failure=FailureCase(tmp_path, "timeout"))
     grade.assert_not_called()
     assert row["status"] == "failed" and row["reason"] == "timeout" and not row["checks"]

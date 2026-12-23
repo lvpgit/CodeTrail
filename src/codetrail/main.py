@@ -14,7 +14,7 @@ from pathlib import Path
 import click
 
 from codetrail import __version__
-from codetrail.config import Settings, load_dotenv
+from codetrail.config.settings import Settings, load_dotenv
 
 # ============================================================================
 # CLI 定义
@@ -113,7 +113,7 @@ def cli(
 
     # ---- 提前处理 --config-set，不启动 REPL ----
     if config_set:
-        from codetrail.codetrail_config import set_config_value
+        from codetrail.config.files import set_config_value
         for key, value in config_set:
             try:
                 saved_path = set_config_value(
@@ -142,7 +142,7 @@ def cli(
     settings.working_dir = working_dir
 
     # ---- 在环境变量之后、CLI 参数之前应用 codetrail.json ----
-    from codetrail.codetrail_config import CodeTrailConfig
+    from codetrail.config.files import CodeTrailConfig
     if config_file:
         json_cfg = CodeTrailConfig.from_file(Path(config_file))
     else:
@@ -163,16 +163,16 @@ def cli(
     # ---- 按模式启动 ----
     if prompt:
         # 单次输入模式：执行后退出
-        from codetrail.memory_store import MemoryStoreError
-        from codetrail.skills import SkillError
-        from codetrail.ui import run_single_prompt
+        from codetrail.core.skills import SkillError
+        from codetrail.memory.store import MemoryStoreError
+        from codetrail.terminal.ui import run_single_prompt
         try:
             asyncio.run(run_single_prompt(settings, prompt))
         except (MemoryStoreError, SkillError) as exc:
             raise click.ClickException(str(exc)) from exc
     else:
         # 交互 REPL 模式
-        from codetrail.ui import REPL
+        from codetrail.terminal.ui import REPL
         repl = REPL(settings, json_cfg=json_cfg)
         try:
             asyncio.run(repl.run())

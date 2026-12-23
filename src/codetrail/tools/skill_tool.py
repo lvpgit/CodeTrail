@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import ClassVar
 
-from codetrail.skills import SkillCatalog, SkillError
+from codetrail.core.skills import SkillCatalog, SkillError
 from codetrail.tools.base import BaseTool, ToolResult
 
 

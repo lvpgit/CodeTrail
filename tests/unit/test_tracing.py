@@ -10,13 +10,13 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from rich.console import Console
 
-from codetrail.agent import make_user_message
-from codetrail.api_client import StreamEvent, ToolUseBlock
-from codetrail.compaction import estimate_context
-from codetrail.memory_store import Memory
-from codetrail.prompts import tools_to_api_schema
-from codetrail.tracing import TraceStore, span
-from codetrail.ui import REPL, THEME, run_single_prompt
+from codetrail.context.compaction import estimate_context
+from codetrail.core.agent import make_user_message
+from codetrail.llm.api_client import StreamEvent, ToolUseBlock
+from codetrail.llm.prompts import tools_to_api_schema
+from codetrail.memory.store import Memory
+from codetrail.session.tracing import TraceStore, span
+from codetrail.terminal.ui import REPL, THEME, run_single_prompt
 from tests.conftest import (
     MockAPIClient,
     make_mixed_response,
@@ -28,8 +28,8 @@ from tests.conftest import (
 @pytest.fixture
 def repl(settings, monkeypatch, tmp_path):
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
-    monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **k: "system")
-    with patch("codetrail.ui.PromptSession"):
+    monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *a, **k: "system")
+    with patch("codetrail.terminal.ui.PromptSession"):
         app = REPL(settings)
     app.console = Console(file=StringIO(), theme=THEME, width=140, color_system=None)
     app._print_welcome = app._check_api_key = lambda: None
@@ -43,7 +43,7 @@ def latest(app):
 
 def test_config_displays_and_updates_verifier_limits(repl, monkeypatch, tmp_path):
     """在临时项目修改验证器预算，检查当前会话立即生效且配置表能看到两项上限。"""
-    monkeypatch.setattr("codetrail.codetrail_config.GLOBAL_CONFIG_PATH", tmp_path / "global.json")
+    monkeypatch.setattr("codetrail.config.files.GLOBAL_CONFIG_PATH", tmp_path / "global.json")
     repl._handle_command("/config set verifier_max_tokens 2048")
     repl._handle_command("/config set verifier_retry_max_tokens 4096")
     repl.console.file.seek(0)
@@ -222,7 +222,7 @@ async def test_error_and_cancellation_are_recorded_without_overwriting_snapshot(
 
 async def test_single_prompt_and_local_lookup(repl, settings, monkeypatch, capsys):
     client = MockAPIClient([make_text_response("ok")])
-    monkeypatch.setattr("codetrail.agent.APIClient", lambda settings: client)
+    monkeypatch.setattr("codetrail.core.agent.APIClient", lambda settings: client)
     await run_single_prompt(settings, "work")
     row, = repl.trace_store.recent()
     assert not row["session_id"] and not repl.session_store.path.exists()

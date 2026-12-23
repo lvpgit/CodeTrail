@@ -4,14 +4,14 @@ import json
 from unittest.mock import patch
 
 import pytest
-from evals.context_report import context_pairs
-from evals.datasets import select_cases
-from evals.fixed_history import prepare_history
+from evals.experiments.context.report import context_pairs
+from evals.experiments.selection import select_cases
+from evals.framework.runner import run_trial
+from evals.framework.tasks import Exchange, Task
+from evals.pilots.fixed_history import prepare_history
 from evals.run import main, parser_for
-from evals.runner import run_trial
-from evals.tasks import Exchange, Task
 
-from codetrail.compaction import SUMMARY_PROMPT
+from codetrail.context.compaction import SUMMARY_PROMPT
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 
 ARGS = ["--dataset", "context-recent", "--compare-recent", "--fixed-history"]
@@ -33,8 +33,8 @@ def test_fixed_selection_only_lists_cases_with_a_checkpoint(capsys):
 def test_concurrent_trials_share_one_snapshot_without_scoring_scripted_turns(tmp_path):
     """重复并发跑同道题时只准备一次历史，保留原轮次、摘要开销和检查点后的确认。"""
     with (
-        patch("evals.run.prepare_history", wraps=prepare_history) as prepare,
-        patch("codetrail.agent.APIClient", side_effect=AssertionError),
+        patch("evals.framework.suite.prepare_history", wraps=prepare_history) as prepare,
+        patch("codetrail.core.agent.APIClient", side_effect=AssertionError),
     ):
         assert main([
             *ARGS, "--task", "incident-850-3", "--repeat", "2", "--concurrency", "3",
@@ -67,7 +67,7 @@ async def test_fixed_history_isolated_and_final_read_counts(settings):
     """两组恢复同一份原文，真实调用路径只请求后续步骤，交卷时再读日志计入补读。"""
     case, = select_cases(parser_for().parse_args([*ARGS, "--task", "incident-180-1"]))
     task = case.task
-    with patch("codetrail.agent.APIClient", side_effect=AssertionError):
+    with patch("codetrail.core.agent.APIClient", side_effect=AssertionError):
         fixed = await prepare_history(task, settings)
     original = fixed.state.to_dict()
     assert fixed.read_log and "proxy-pine" in str(original["messages"])
@@ -85,7 +85,7 @@ async def test_fixed_history_isolated_and_final_read_counts(settings):
         ]
         expected_usage = sum(sum(response.usage.values()) for response in replies)
         client = MockAPIClient(replies)
-        with patch("codetrail.agent.APIClient", return_value=client):
+        with patch("codetrail.core.agent.APIClient", return_value=client):
             row = await run_trial(task, settings, variant=variant, fixed=fixed, live=True)
         assert row["status"] == "passed" and row["context"]["final_log_rereads"] == 1
         assert row["context"]["reads"] == 1
@@ -108,7 +108,7 @@ async def test_future_input_and_answer_stay_out_of_summary(settings):
     bad = make_text_response("incomplete")
     bad.stop_reason = "max_tokens"
     client = MockAPIClient([bad])
-    with patch("codetrail.agent.APIClient", return_value=client):
+    with patch("codetrail.core.agent.APIClient", return_value=client):
         row = await run_trial(task, settings, variant="summary-quotes", fixed=fixed, live=True)
     assert row["status"] == "failed" and row["reason"] == "summary_failed"
     assert row["context"]["total"] == row["context"]["summary_total"] == 15

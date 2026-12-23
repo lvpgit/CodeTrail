@@ -4,16 +4,17 @@ import json
 from unittest.mock import patch
 
 import pytest
-from evals.context_report import context_pairs, context_tables, summary_diagnostics
-from evals.datasets import select_cases
-from evals.graders import classify_ack, dialogue_checks, json_issues
-from evals.metrics import context_metrics
-from evals.replay import ReplayClient
-from evals.run import iter_trials, main, parser_for
-from evals.runner import run_trial
-from evals.tasks import Exchange, Task
+from evals.experiments.context.metrics import context_metrics
+from evals.experiments.context.report import context_pairs, context_tables, summary_diagnostics
+from evals.experiments.selection import select_cases
+from evals.framework.graders import classify_ack, dialogue_checks, json_issues
+from evals.framework.replay import ReplayClient
+from evals.framework.runner import run_trial
+from evals.framework.suite import iter_trials
+from evals.framework.tasks import Exchange, Task
+from evals.run import main, parser_for
 
-from codetrail.compaction import SUMMARY_PROMPT
+from codetrail.context.compaction import SUMMARY_PROMPT
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 
 
@@ -61,7 +62,7 @@ async def test_live_dialogue_uses_only_known_history_and_sums_summary_once(setti
     client = MockAPIClient([make_text_response(text) for text in (
         "OK", "OK", "预设压缩结果", '{"result":"已确认"}',
     )])
-    with patch("codetrail.agent.APIClient", return_value=client):
+    with patch("codetrail.core.agent.APIClient", return_value=client):
         row = await run_trial(task, settings, variant="summary", live=True)
     assert row["status"] == "passed" and row["checks"]["field_result"]
     first, second, summary, last = client.requests
@@ -85,7 +86,7 @@ async def test_wrong_field_and_missing_log_are_separate_failures(settings):
         history=(Exchange("检查", read_log=True),), expected={"a": 1, "b": 3},
     )
     client = MockAPIClient([make_text_response("OK"), make_text_response('{"a":true,"b":3}')])
-    with patch("codetrail.agent.APIClient", return_value=client):
+    with patch("codetrail.core.agent.APIClient", return_value=client):
         row = await run_trial(task, settings, variant="intact", live=True)
     assert row["status"] == "failed"
     assert not row["checks"]["read_1"] and not row["checks"]["field_a"]
@@ -118,7 +119,7 @@ async def test_report_separates_ack_from_final_json(settings, reply, issues, sco
         prompt="提交", expected={"a": 1, "b": "x", "c": 2},
     )
     client = MockAPIClient([make_text_response("OK，附加说明"), make_text_response(reply)])
-    with patch("codetrail.agent.APIClient", return_value=client):
+    with patch("codetrail.core.agent.APIClient", return_value=client):
         row = await run_trial(task, settings, variant="summary", live=True)
     assert row["context"]["json_issues"] == issues
     assert row["status"] == "failed" and not row["checks"]["ack_1"]
@@ -166,7 +167,7 @@ async def test_embedded_json_never_changes_strict_grade(settings, reply, expecte
         prompt="交卷", expected={"a": 1},
     )
     client = MockAPIClient([make_text_response("OK"), make_text_response(reply)])
-    with patch("codetrail.agent.APIClient", return_value=client):
+    with patch("codetrail.core.agent.APIClient", return_value=client):
         row = await run_trial(task, settings, variant="intact", live=True)
     assert row["status"] == "failed" and not row["functional_passed"]
     assert not row["checks"]["field_a"] and not row["checks"]["answer"]
@@ -187,7 +188,7 @@ async def test_missing_target_is_not_invalid_json(settings):
         history=(Exchange("等待"),), prompt="写入",
     )
     client = MockAPIClient([make_text_response("OK"), make_text_response("DONE")])
-    with patch("codetrail.agent.APIClient", return_value=client):
+    with patch("codetrail.core.agent.APIClient", return_value=client):
         row = await run_trial(task, settings, variant="intact", live=True)
     assert row["context"]["json_issues"] == {"format": "missing_file"}
     assert row["checks"]["delivery"] and not row["checks"]["file"]
@@ -205,7 +206,7 @@ async def test_early_write_cannot_be_hidden_by_a_correct_delivery(settings):
         make_tool_use_response("Write", "early", {"path": "out.json", "content": '{"value":3}'}),
         make_text_response("OK"), make_text_response("DONE"),
     ])
-    with patch("codetrail.agent.APIClient", return_value=client):
+    with patch("codetrail.core.agent.APIClient", return_value=client):
         row = await run_trial(task, settings, variant="intact", live=True)
     assert row["functional_passed"] and row["reason"] == "no_early_write"
 
@@ -220,7 +221,7 @@ async def test_truncated_summary_stops_before_final_turn(settings):
     bad = make_text_response("incomplete")
     bad.stop_reason = "max_tokens"
     client = MockAPIClient([make_text_response("OK"), make_text_response("OK"), bad])
-    with patch("codetrail.agent.APIClient", return_value=client):
+    with patch("codetrail.core.agent.APIClient", return_value=client):
         row = await run_trial(task, settings, variant="summary", live=True)
     assert row["status"] == "failed" and row["reason"] == "summary_failed"
     assert row["context"]["total"] == 45 and row["context"]["summaries"] == 0
@@ -244,7 +245,7 @@ async def test_skipped_summary_continues_dialogue_and_counts_request(settings):
     client = MockAPIClient([make_text_response(text) for text in (
         "OK", "OK", "私密摘要" * 100, '{"a":1}',
     )])
-    with patch("codetrail.agent.APIClient", return_value=client):
+    with patch("codetrail.core.agent.APIClient", return_value=client):
         row = await run_trial(task, settings, variant="summary", live=True)
     assert row["status"] == "passed" and row["functional_passed"]
     assert client.call_count == 4 and "保留最初要求" in str(client.requests[-1]["messages"])
@@ -513,8 +514,8 @@ def test_failed_baseline_does_not_display_zero_usage():
 def test_offline_context_suite_covers_manual_auto_and_preview(tmp_path):
     """跑完整套多轮题，保证各分支实际触发，预算反例不会被当成成功或计入用量对照。"""
     with (
-        patch("codetrail.agent.APIClient", side_effect=AssertionError),
-        patch("evals.run.load_dotenv", side_effect=AssertionError),
+        patch("codetrail.core.agent.APIClient", side_effect=AssertionError),
+        patch("evals.framework.runtime.load_dotenv", side_effect=AssertionError),
     ):
         assert main([
             "--dataset", "context-v1", "--output", str(tmp_path), "--concurrency", "3",

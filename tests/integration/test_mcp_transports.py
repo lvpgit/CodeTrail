@@ -9,8 +9,8 @@ import pytest
 import uvicorn
 from starlette.responses import JSONResponse
 
-from codetrail.mcp_client import MCPManager, exposed_tool_name
-from codetrail.mcp_config import parse_mcp_servers
+from codetrail.mcp.client import MCPManager, exposed_tool_name
+from codetrail.mcp.config import parse_mcp_servers
 from codetrail.mcp_demo import server
 from codetrail.tools.base import ToolRegistry
 

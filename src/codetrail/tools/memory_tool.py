@@ -6,12 +6,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import ClassVar
 
-from codetrail.config import Settings
-from codetrail.memory_retrieval import format_memories, retrieve
-from codetrail.memory_store import Memory, MemoryStore, MemoryStoreError, normalize_key
-from codetrail.session_store import workspace_key
+from codetrail.config.settings import Settings
+from codetrail.memory.retrieval import format_memories, retrieve
+from codetrail.memory.store import Memory, MemoryStore, MemoryStoreError, normalize_key
+from codetrail.session.store import workspace_key
+from codetrail.session.tracing import annotate, wait_for_approval
 from codetrail.tools.base import BaseTool, ToolResult
-from codetrail.tracing import annotate, wait_for_approval
 
 ConfirmMemory = Callable[[Memory | None, Memory | None], Awaitable[bool]]
 

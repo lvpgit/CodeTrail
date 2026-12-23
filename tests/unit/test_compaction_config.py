@@ -2,8 +2,8 @@
 
 import pytest
 
-from codetrail.codetrail_config import CodeTrailConfig, set_config_value
-from codetrail.config import Settings
+from codetrail.config.files import CodeTrailConfig, set_config_value
+from codetrail.config.settings import Settings
 
 
 def test_verifier_limits_are_independent_and_follow_config_priority(monkeypatch, tmp_path):
@@ -17,7 +17,7 @@ def test_verifier_limits_are_independent_and_follow_config_priority(monkeypatch,
     settings = Settings.from_env()
     assert (settings.verifier_max_tokens, settings.verifier_retry_max_tokens) == (700, 800)
     global_path = tmp_path / "global.json"
-    monkeypatch.setattr("codetrail.codetrail_config.GLOBAL_CONFIG_PATH", global_path)
+    monkeypatch.setattr("codetrail.config.files.GLOBAL_CONFIG_PATH", global_path)
     CodeTrailConfig(verifier_max_tokens=900, verifier_retry_max_tokens=1000).save(global_path)
     set_config_value("verifier_retry_max_tokens", "1200", working_dir=tmp_path)
     CodeTrailConfig.load(tmp_path).apply_to(settings)
@@ -42,7 +42,7 @@ def test_context_filter_config(monkeypatch, tmp_path, key):
     monkeypatch.setenv(f"CODETRAIL_{key.upper()}", "false")
     settings = Settings.from_env()
     assert not getattr(settings, key)
-    monkeypatch.setattr("codetrail.codetrail_config.GLOBAL_CONFIG_PATH", tmp_path / "global.json")
+    monkeypatch.setattr("codetrail.config.files.GLOBAL_CONFIG_PATH", tmp_path / "global.json")
     set_config_value(key, "true", working_dir=tmp_path)
     assert getattr(CodeTrailConfig.load(tmp_path).apply_to(settings), key)
 
@@ -70,7 +70,7 @@ def test_env_and_json_precedence(monkeypatch, tmp_path):
         False, 20000, 1000,
     )
     global_path = tmp_path / "global.json"
-    monkeypatch.setattr("codetrail.codetrail_config.GLOBAL_CONFIG_PATH", global_path)
+    monkeypatch.setattr("codetrail.config.files.GLOBAL_CONFIG_PATH", global_path)
     CodeTrailConfig(
         auto_compact=True, context_budget=40000, compact_keep_recent=14,
     ).save(global_path)

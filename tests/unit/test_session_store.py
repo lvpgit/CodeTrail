@@ -8,9 +8,9 @@ from copy import deepcopy
 
 import pytest
 
-from codetrail.agent import Agent
-from codetrail.session_state import SessionState
-from codetrail.session_store import SessionStore, SessionStoreError
+from codetrail.core.agent import Agent
+from codetrail.session.state import SessionState
+from codetrail.session.store import SessionStore, SessionStoreError
 
 
 def state_for(text="hello"):
@@ -196,7 +196,7 @@ def test_snapshot_can_be_loaded_in_a_separate_python_process(store, tmp_path):
     store.save("one", state, tmp_path, "model")
     script = (
         "import json, sys; from pathlib import Path; "
-        "from codetrail.session_store import SessionStore; "
+        "from codetrail.session.store import SessionStore; "
         "record = SessionStore(Path(sys.argv[1])).load('one', Path(sys.argv[2])); "
         "print(json.dumps(record.state.to_dict()))"
     )

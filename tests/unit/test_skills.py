@@ -5,13 +5,13 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from codetrail.agent import Agent, AgentCallbacks
-from codetrail.compaction import ContextBudgetError, estimate_context
-from codetrail.history import validate_history
-from codetrail.skills import SkillCatalog, SkillError
+from codetrail.context.compaction import ContextBudgetError, estimate_context
+from codetrail.context.history import validate_history
+from codetrail.core.agent import Agent, AgentCallbacks
+from codetrail.core.skills import SkillCatalog, SkillError
+from codetrail.terminal.ui import run_single_prompt
 from codetrail.tools import create_tool_registry
 from codetrail.tools.skill_tool import LoadSkillTool
-from codetrail.ui import run_single_prompt
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 
 
@@ -153,7 +153,7 @@ async def test_context_budget_rechecked_before_sending_loaded_body(settings, mon
     ])
     settings.auto_compact = False
     settings.context_budget = 6000
-    monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **k: "system")
+    monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *a, **k: "system")
     with pytest.raises(ContextBudgetError):
         await agent.run("review")
     assert agent.client.call_count == 1
@@ -173,10 +173,10 @@ async def test_single_prompt_listing_needs_no_api_key_or_mcp(settings, capsys):
 
 
 async def test_single_prompt_manual_guide_available_on_first_call(settings, monkeypatch):
-    monkeypatch.setattr("codetrail.ui.Path.home", lambda: settings.working_dir)
+    monkeypatch.setattr("codetrail.terminal.ui.Path.home", lambda: settings.working_dir)
     write_skill(settings.working_dir, body="Check all tests")
     client = MockAPIClient([make_text_response("Reviewed")])
-    monkeypatch.setattr("codetrail.agent.APIClient", lambda settings: client)
+    monkeypatch.setattr("codetrail.core.agent.APIClient", lambda settings: client)
     result = await run_single_prompt(settings, "/skill review check this module")
     assert result == "Reviewed" and client.call_count == 1
     message = client.last_messages[0]["content"]

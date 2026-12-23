@@ -5,12 +5,12 @@ from copy import deepcopy
 
 import pytest
 
-from codetrail.agent import Agent, make_user_message
-from codetrail.compaction import estimate_context
-from codetrail.history import validate_history
-from codetrail.read_preview import format_read
-from codetrail.search_pruning import prune_search_results
-from codetrail.tracing import span
+from codetrail.context.compaction import estimate_context
+from codetrail.context.history import validate_history
+from codetrail.context.read_preview import format_read
+from codetrail.context.search_pruning import prune_search_results
+from codetrail.core.agent import Agent, make_user_message
+from codetrail.session.tracing import span
 from tests.conftest import MockAPIClient, make_text_response
 from tests.unit.test_history_compaction import text_reply, tool_call, tool_results
 

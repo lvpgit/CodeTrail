@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
-from codetrail.tracing import annotate
+from codetrail.session.tracing import annotate
 
 logger = logging.getLogger("codetrail")
 

@@ -13,8 +13,8 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
+from codetrail.config.files import CONFIG_FILENAME
 from codetrail.main import cli
-from codetrail.codetrail_config import CONFIG_FILENAME
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +26,7 @@ def isolated_config(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("codetrail.main.load_dotenv", lambda: None)
     monkeypatch.setattr(
-        "codetrail.codetrail_config.GLOBAL_CONFIG_PATH",
+        "codetrail.config.files.GLOBAL_CONFIG_PATH",
         tmp_path / ".codetrail" / CONFIG_FILENAME,
     )
 
@@ -92,7 +92,7 @@ class TestConfigSetFlag:
     def test_does_not_start_repl(self, tmp_path: Path) -> None:
         """--config-set 必须在创建 REPL 之前退出。"""
         runner = CliRunner()
-        with patch("codetrail.ui.REPL") as MockREPL:
+        with patch("codetrail.terminal.ui.REPL") as MockREPL:
             runner.invoke(
                 cli,
                 ["--cwd", str(tmp_path), "--config-set", "model", "x"],
@@ -102,7 +102,7 @@ class TestConfigSetFlag:
     def test_config_global_writes_to_global_path(self, tmp_path: Path) -> None:
         fake_global = tmp_path / ".codetrail" / CONFIG_FILENAME
         runner = CliRunner()
-        with patch("codetrail.codetrail_config.GLOBAL_CONFIG_PATH", fake_global):
+        with patch("codetrail.config.files.GLOBAL_CONFIG_PATH", fake_global):
             result = runner.invoke(
                 cli,
                 [
@@ -136,7 +136,7 @@ class TestExplicitConfigFile:
 
             def run(self): pass
 
-        with patch("codetrail.ui.REPL", _FakeREPL):
+        with patch("codetrail.terminal.ui.REPL", _FakeREPL):
             with patch("asyncio.run"):
                 runner = CliRunner()
                 runner.invoke(
@@ -168,10 +168,10 @@ class TestAutoLoadConfig:
 
             def run(self): pass
 
-        with patch("codetrail.ui.REPL", _FakeREPL):
+        with patch("codetrail.terminal.ui.REPL", _FakeREPL):
             with patch("asyncio.run"):
                 with patch(
-                    "codetrail.codetrail_config.GLOBAL_CONFIG_PATH",
+                    "codetrail.config.files.GLOBAL_CONFIG_PATH",
                     tmp_path / "no_global.json",  # 确保全局配置不存在
                 ):
                     runner = CliRunner()
@@ -191,7 +191,7 @@ class TestAutoLoadConfig:
 
             def run(self): pass
 
-        with patch("codetrail.ui.REPL", _FakeREPL):
+        with patch("codetrail.terminal.ui.REPL", _FakeREPL):
             with patch("asyncio.run"):
                 runner = CliRunner()
                 runner.invoke(
@@ -213,7 +213,7 @@ class TestAutoLoadConfig:
 
             def run(self): pass
 
-        with patch("codetrail.ui.REPL", _FakeREPL):
+        with patch("codetrail.terminal.ui.REPL", _FakeREPL):
             with patch("asyncio.run"):
                 with patch.dict(os.environ, {"CODETRAIL_MODEL": "env-model"}):
                     runner = CliRunner()

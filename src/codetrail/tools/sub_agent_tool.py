@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Awaitable, Callable, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
+from codetrail.session.tracing import span
 from codetrail.tools.base import BaseTool, ToolResult
-from codetrail.tracing import span
 
 if TYPE_CHECKING:
-    from codetrail.api_client import APIClient
+    from codetrail.llm.api_client import APIClient
     from codetrail.tools.base import ToolRegistry
 
 logger = logging.getLogger("codetrail")
@@ -133,7 +133,7 @@ class SubAgentTool(BaseTool):
         )
 
         # ---- 延迟导入，避免模块加载时产生循环依赖 ----
-        from codetrail.sub_agent import SubAgent
+        from codetrail.core.sub_agent import SubAgent
 
         sub = SubAgent(
             client=self.api_client,

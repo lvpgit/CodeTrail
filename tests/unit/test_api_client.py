@@ -1,4 +1,4 @@
-"""codetrail.api_client 相关数据对象与模拟客户端的单元测试。
+"""codetrail.llm.api_client 相关数据对象与模拟客户端的单元测试。
 
 使用 conftest.py 的 MockAPIClient 避免真实网络调用；这些测试不等于验证了 SDK 的 HTTP 层或实际服务端行为。
 """
@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from codetrail.api_client import (
+from codetrail.llm.api_client import (
     AssistantResponse,
     StreamEvent,
     TextBlock,
@@ -15,7 +15,6 @@ from codetrail.api_client import (
     ToolUseBlock,
 )
 from tests.conftest import make_text_response, make_tool_use_response
-
 
 # ---------------------------------------------------------------------------
 # TokenUsage 用量对象

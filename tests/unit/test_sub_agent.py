@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from codetrail.sub_agent import (
+from codetrail.core.sub_agent import (
     AGENT_TYPE_SYSTEM_PROMPTS,
     AGENT_TYPE_TOOLS,
     SUB_AGENT_MAX_TURNS,
@@ -26,7 +26,6 @@ from tests.conftest import (
     make_tool_use_only_response,
     make_tool_use_response,
 )
-
 
 # ---------------------------------------------------------------------------
 # 常量与配置

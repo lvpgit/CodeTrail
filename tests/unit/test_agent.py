@@ -1,4 +1,4 @@
-"""codetrail.agent 单元测试。
+"""codetrail.core.agent 单元测试。
 
 覆盖构造与子工具依赖注入、消息组装、工具分发、自动批准/安全工具/拒绝等权限分支、清空与裁剪历史、只读调度和回调。另验证 Task 在流阶段抑制开始通知，批准后才携带完整参数展示，以及空工具结果的占位处理。
 """
@@ -9,22 +9,21 @@ from typing import Any
 
 import pytest
 
-from codetrail.agent import (
+from codetrail.config.settings import Settings
+from codetrail.core.agent import (
     Agent,
     AgentCallbacks,
     assistant_message_from_response,
     make_tool_result_message,
     make_user_message,
 )
-from codetrail.api_client import AssistantResponse, TextBlock, ToolUseBlock
-from codetrail.config import Settings
+from codetrail.llm.api_client import AssistantResponse, TextBlock, ToolUseBlock
 from codetrail.tools.base import BaseTool, ToolRegistry, ToolResult
 from tests.conftest import (
     MockAPIClient,
     make_text_response,
     make_tool_use_response,
 )
-
 
 # ---------------------------------------------------------------------------
 # 消息辅助函数单元测试
@@ -58,7 +57,7 @@ class TestMessageHelpers:
         assert content[0]["text"] == "Hello!"
 
     def test_assistant_message_excludes_thinking_blocks(self) -> None:
-        from codetrail.api_client import ThinkingBlock
+        from codetrail.llm.api_client import ThinkingBlock
         resp = AssistantResponse(
             content_blocks=[
                 ThinkingBlock(thinking="reasoning..."),
@@ -405,7 +404,7 @@ class TestRelayStreamEventTaskSuppression:
         self, settings: Settings, mock_registry: ToolRegistry
     ) -> None:
         """流式阶段不得为 Task 调用 on_tool_start。"""
-        from codetrail.api_client import StreamEvent
+        from codetrail.llm.api_client import StreamEvent
 
         called: list[str] = []
         agent = Agent(
@@ -420,7 +419,7 @@ class TestRelayStreamEventTaskSuppression:
         self, settings: Settings, mock_registry: ToolRegistry
     ) -> None:
         """非 Task 工具仍应触发流式开始回调。"""
-        from codetrail.api_client import StreamEvent
+        from codetrail.llm.api_client import StreamEvent
 
         called: list[str] = []
         agent = Agent(
@@ -435,7 +434,7 @@ class TestRelayStreamEventTaskSuppression:
         self, settings: Settings, mock_registry: ToolRegistry
     ) -> None:
         """未注册回调时，抑制逻辑不应抛出异常。"""
-        from codetrail.api_client import StreamEvent
+        from codetrail.llm.api_client import StreamEvent
 
         agent = Agent(settings, mock_registry, AgentCallbacks())
         # 不应抛出异常
@@ -561,7 +560,7 @@ class TestTaskPermissionFlow:
         self, settings: Settings
     ) -> None:
         """Task 的 on_tool_start 不得在流式阶段触发。"""
-        from codetrail.api_client import StreamEvent
+        from codetrail.llm.api_client import StreamEvent
 
         streaming_calls: list[str] = []
         run_calls: list[str] = []

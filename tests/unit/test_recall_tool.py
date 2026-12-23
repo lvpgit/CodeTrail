@@ -4,12 +4,12 @@ import asyncio
 
 import pytest
 
-from codetrail.agent import Agent, make_user_message
-from codetrail.history import validate_history
-from codetrail.sub_agent import SubAgent
+from codetrail.context.history import validate_history
+from codetrail.core.agent import Agent, make_user_message
+from codetrail.core.sub_agent import SubAgent
+from codetrail.session.tracing import span
 from codetrail.tools import ToolRegistry
 from codetrail.tools.recall_tool import PAGE_SIZE, RecallToolResultTool
-from codetrail.tracing import span
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 from tests.unit.test_history_compaction import text_reply
 from tests.unit.test_tool_pruning import tool_turn
@@ -27,7 +27,7 @@ def history():
 
 async def test_recall_in_agent_loop_after_session_restore(settings, monkeypatch):
     """从恢复的会话里找到正确的旧订单，两页拼回原文，全程无需重新连接 MCP。"""
-    monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **kw: "sys")
+    monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *a, **kw: "sys")
     client = MockAPIClient([])
     agent = Agent(settings, ToolRegistry(), client=client)
     agent.messages = history()
@@ -83,7 +83,7 @@ async def test_page_uses_character_offsets_and_limit(tmp_path):
 
 async def test_cleared_or_disabled_history_has_no_recall_schema(settings, monkeypatch):
     """没有采用清理时不发送恢复工具定义，清空历史后也不能再用旧引用。"""
-    monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **kw: "sys")
+    monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *a, **kw: "sys")
     client = MockAPIClient([make_text_response("a"), make_text_response("b")])
     agent = Agent(settings, ToolRegistry(), client=client)
     agent.messages = history()
@@ -99,7 +99,7 @@ async def test_cleared_or_disabled_history_has_no_recall_schema(settings, monkey
 
 async def test_summary_expires_removed_outputs_before_request(settings, monkeypatch):
     """自动摘要取走旧查询后，紧接着的请求不再带过期引用或恢复工具。"""
-    monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **kw: "sys")
+    monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *a, **kw: "sys")
     settings.context_budget = 10500
     settings.compact_recent_tokens = 0
     settings.compact_keep_recent = 7

@@ -10,11 +10,11 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from rich.console import Console
 
-from codetrail.agent import Agent, AgentCallbacks
-from codetrail.history import validate_history
+from codetrail.context.history import validate_history
+from codetrail.core.agent import Agent, AgentCallbacks
+from codetrail.session.tracing import span
+from codetrail.terminal.ui import REPL, THEME
 from codetrail.tools import create_tool_registry
-from codetrail.tracing import span
-from codetrail.ui import REPL, THEME
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 
 
@@ -25,7 +25,7 @@ async def test_extra_failure_reuses_same_case_after_edit(settings, tmp_path, mon
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     monkeypatch.setenv("PYTEST_ADDOPTS", "-p no:cacheprovider")
-    monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **kw: "system")
+    monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *a, **kw: "system")
     (tmp_path / "calc.py").write_text("def positive(n): return False\n", encoding="utf-8")
     (tmp_path / "test_calc.py").write_text(
         "from calc import positive\ndef test_one(): assert positive(1)\n", encoding="utf-8",
@@ -94,7 +94,7 @@ async def test_real_pytest_failure_edit_and_recheck(settings, tmp_path, monkeypa
     monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=os.pathsep)
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **kw: "system")
+    monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *a, **kw: "system")
     (tmp_path / "calc.py").write_text("def add(a, b): return a - b\n")
     (tmp_path / "test_calc.py").write_text(
         "from calc import add\n\ndef test_add(): assert add(3, 2) == 5\n"
@@ -116,8 +116,8 @@ async def test_real_pytest_failure_edit_and_recheck(settings, tmp_path, monkeypa
         make_text_response("修复完成。"),
     ])
     with (
-        patch("codetrail.ui.PromptSession"),
-        patch("codetrail.agent.APIClient", return_value=client),
+        patch("codetrail.terminal.ui.PromptSession"),
+        patch("codetrail.core.agent.APIClient", return_value=client),
     ):
         repl = REPL(settings)
     repl.console = Console(file=StringIO(), theme=THEME, width=150, color_system=None)

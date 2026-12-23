@@ -5,10 +5,10 @@ import re
 
 import pytest
 
-from codetrail.agent import Agent
-from codetrail.compaction import estimate_context, fit_tool_results
-from codetrail.history import validate_history
-from codetrail.read_preview import format_read, preview_read
+from codetrail.context.compaction import estimate_context, fit_tool_results
+from codetrail.context.history import validate_history
+from codetrail.context.read_preview import format_read, preview_read
+from codetrail.core.agent import Agent
 from codetrail.tools.base import ToolRegistry
 from codetrail.tools.file_read_tool import FileReadTool
 from codetrail.utils import MAX_RESULT_CHARS
@@ -28,7 +28,7 @@ def check_gap(text: str, first: int, last: int) -> tuple[int, int]:
 
 async def test_model_can_request_missing_line_after_two_previews(settings, monkeypatch):
     """模拟先看全文件再补读第 460 行，检查每次请求的内容和保存的工具结果。"""
-    monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **kw: "system")
+    monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *a, **kw: "system")
     settings.context_budget = 32_000
     settings.max_tokens = 8192
     markers = {1: "BEGIN_01", 460: "MIDDLE_460", 1200: "END_1200"}

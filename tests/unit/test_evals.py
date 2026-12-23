@@ -7,18 +7,20 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from evals.datasets import select_cases
-from evals.failures import FailureCase
-from evals.graders import classify_reply, matches
-from evals.graders import test_progress as inspect_progress
-from evals.metrics import compare_pairs, extra_progress, outcomes, summarize
-from evals.report import stop_label, tool_label
-from evals.run import create_report_dir, iter_trials, main, parser_for
-from evals.runner import run_trial
-from evals.tasks import load_tasks
-from evals.workspace import build_registry
+from evals.experiments.selection import select_cases
+from evals.framework.failures import FailureCase
+from evals.framework.graders import classify_reply, matches
+from evals.framework.graders import test_progress as inspect_progress
+from evals.framework.metrics import compare_pairs, extra_progress, outcomes, summarize
+from evals.framework.report import stop_label, tool_label
+from evals.framework.runner import run_trial
+from evals.framework.runtime import create_report_dir
+from evals.framework.suite import iter_trials
+from evals.framework.tasks import load_tasks
+from evals.framework.workspace import build_registry
+from evals.run import main, parser_for
 
-from codetrail.config import Settings
+from codetrail.config.settings import Settings
 from codetrail.tools import ToolResult
 from tests.conftest import MockAPIClient, make_text_response
 
@@ -169,7 +171,7 @@ async def test_extra_uses_only_candidate_and_supplied_test_in_selected_image(tas
         sent.update(image=image, filename=filename, files={p.name for p in root.iterdir()})
         return ToolResult("failure", True, exit_code=1)
 
-    with patch("evals.workspace.execute_tests", side_effect=capture):
+    with patch("evals.framework.workspace.execute_tests", side_effect=capture):
         result = await tool.run({"code": code}, tmp_path)
     assert sent == {
         "image": "test-image", "filename": "test_extra.py", "files": {"calc.py", "test_extra.py"},
@@ -187,7 +189,7 @@ async def test_interrupted_extra_keeps_source_without_inventing_a_result(tasks, 
     tool = build_registry(task, failure=failure, allow_extra=True).get("RunExtraTests")
     code = "from calc import add\ndef test_zero(): assert add(0, 3) == 3"
     with (
-        patch("evals.workspace.execute_tests", side_effect=asyncio.CancelledError),
+        patch("evals.framework.workspace.execute_tests", side_effect=asyncio.CancelledError),
         pytest.raises(asyncio.CancelledError),
     ):
         await tool.execute({"code": code}, tmp_path)
@@ -330,7 +332,7 @@ def test_concurrent_requests_save_finished_trials_and_keep_report_order(tmp_path
 
     with (
         patch("evals.run.load_settings", return_value=settings),
-        patch("codetrail.agent.APIClient", side_effect=lambda _: DelayedClient([
+        patch("codetrail.core.agent.APIClient", side_effect=lambda _: DelayedClient([
             make_text_response("15"),
         ])),
     ):
@@ -365,8 +367,8 @@ def test_live_pilot_does_not_load_replay_answers(tmp_path):
     with (
         patch("evals.run.load_settings", return_value=Settings(max_turns=20)),
         patch("evals.run.subprocess.run"),
-        patch("evals.run.load_replay_files", side_effect=AssertionError),
-        patch("evals.run.run_trial", side_effect=stub),
+        patch("evals.framework.suite.load_replay_files", side_effect=AssertionError),
+        patch("evals.framework.suite.run_trial", side_effect=stub),
     ):
         assert main([
             "--dataset", "agent-v1", "--pilot", "--live", "--pytest-image", "pytest-image",
@@ -396,8 +398,8 @@ def test_missing_image_stops_before_live_request():
 
 def test_offline_cli_separates_trials_and_never_builds_api_client(tmp_path):
     """三组各跑两次，检查报告条数、隔离性以及离线用量的空值。"""
-    with patch("codetrail.agent.APIClient", side_effect=AssertionError), patch(
-        "evals.run.load_dotenv", side_effect=AssertionError,
+    with patch("codetrail.core.agent.APIClient", side_effect=AssertionError), patch(
+        "evals.framework.runtime.load_dotenv", side_effect=AssertionError,
     ):
         result = main([
             "--task", "update-config", "--compare", "--repeat", "2", "--output", str(tmp_path),
@@ -424,7 +426,7 @@ async def test_live_adapter_records_metrics_without_prompt_or_credentials(tasks,
     case = tasks["trace-import"]
     client = MockAPIClient([make_text_response("15")])
     client.close = AsyncMock()
-    with patch("codetrail.agent.APIClient", return_value=client):
+    with patch("codetrail.core.agent.APIClient", return_value=client):
         row = await run_trial(case, settings, live=True)
     client.close.assert_awaited_once()
     assert row["status"] == "passed" and row["tokens"] == 15 and row["model_calls"] == 1
@@ -440,12 +442,12 @@ async def test_live_adapter_records_metrics_without_prompt_or_credentials(tasks,
 
 async def test_infrastructure_error_is_not_an_incorrect_answer(tasks):
     """模型服务出错时单列异常，和任务失败、超时分开。"""
-    with patch("codetrail.agent.APIClient", side_effect=OSError("private-value")):
+    with patch("codetrail.core.agent.APIClient", side_effect=OSError("private-value")):
         error = await run_trial(tasks["read-config"], Settings(), live=True)
     assert error["status"] == "error" and error["reason"] == "OSError"
     assert "private-value" not in str(error)
     assert summarize([error])["success_rate"] is None
-    with patch("codetrail.agent.Agent.run", side_effect=TimeoutError):
+    with patch("codetrail.core.agent.Agent.run", side_effect=TimeoutError):
         timeout = await run_trial(tasks["read-config"], Settings())
     summary = summarize([error, timeout])
     assert summary["errors"] == summary["scored"] == 1
@@ -484,7 +486,7 @@ async def test_public_output_to_model_keeps_original_limit(tasks, tmp_path):
     failure = FailureCase(tmp_path, "sample")
     tool = build_registry(tasks["fix-add"], failure=failure).get("Bash")
     result = ToolResult("diagnostic" + "x" * 4000, is_error=True, exit_code=1)
-    with patch("evals.workspace.run_pytest", return_value=result):
+    with patch("evals.framework.workspace.run_pytest", return_value=result):
         visible = await tool.run({"command": "python -m pytest -q"}, tmp_path)
     assert visible.output == "x" * 4000
     assert "diagnostic" in failure.public[0]
@@ -505,7 +507,7 @@ async def test_public_output_to_model_keeps_original_limit(tasks, tmp_path):
 ])
 def test_invalid_cli_options_fail_before_opening_a_client(args):
     """无效参数及未确认本地代码执行的在线代码题在发起请求前退出。"""
-    with patch("codetrail.agent.APIClient") as client, pytest.raises(SystemExit) as exc:
+    with patch("codetrail.core.agent.APIClient") as client, pytest.raises(SystemExit) as exc:
         main(args)
     assert exc.value.code == 2
     client.assert_not_called()

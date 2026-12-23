@@ -10,8 +10,8 @@ from typing import Any
 
 import pytest
 
-from codetrail.agent import Agent, AgentCallbacks
-from codetrail.config import Settings
+from codetrail.config.settings import Settings
+from codetrail.core.agent import Agent, AgentCallbacks
 from codetrail.tools import create_tool_registry
 from codetrail.tools.base import BaseTool, ToolRegistry, ToolResult
 from tests.conftest import (
@@ -19,7 +19,6 @@ from tests.conftest import (
     make_text_response,
     make_tool_use_response,
 )
-
 
 # ---------------------------------------------------------------------------
 # 测试 fixture

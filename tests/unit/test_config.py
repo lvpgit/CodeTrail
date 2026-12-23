@@ -1,4 +1,4 @@
-"""codetrail.config 单元测试。
+"""codetrail.config.settings 单元测试。
 
 覆盖默认配置、环境变量加载、服务商标签、有效凭据优先级和 .env 解析，包括注释及已有环境变量的保留。
 """
@@ -10,14 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from codetrail.config import (
+from codetrail.config.settings import (
     DEFAULT_MAX_TOKENS,
     DEFAULT_MAX_TURNS,
     DEFAULT_MODEL,
     Settings,
     load_dotenv,
 )
-
 
 # ---------------------------------------------------------------------------
 # Settings 默认值

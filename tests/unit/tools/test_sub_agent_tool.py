@@ -13,7 +13,6 @@ import pytest
 from codetrail.tools.base import ToolRegistry
 from codetrail.tools.sub_agent_tool import SubAgentTool
 
-
 # ---------------------------------------------------------------------------
 # 辅助函数
 # ---------------------------------------------------------------------------
@@ -100,7 +99,7 @@ class TestSubAgentToolSuccess:
     async def test_returns_sub_agent_result(self, tmp_path: Path) -> None:
         tool, mock_client, registry = _make_wired_tool(tmp_path)
 
-        with patch("codetrail.sub_agent.SubAgent") as MockSubAgent:
+        with patch("codetrail.core.sub_agent.SubAgent") as MockSubAgent:
             instance = MockSubAgent.return_value
             instance.run = AsyncMock(return_value="Result: success\nKey findings: abc")
             instance.turns_completed = 2
@@ -122,7 +121,7 @@ class TestSubAgentToolSuccess:
     async def test_sub_agent_receives_correct_args(self, tmp_path: Path) -> None:
         tool, mock_client, registry = _make_wired_tool(tmp_path)
 
-        with patch("codetrail.sub_agent.SubAgent") as MockSubAgent:
+        with patch("codetrail.core.sub_agent.SubAgent") as MockSubAgent:
             instance = MockSubAgent.return_value
             instance.run = AsyncMock(return_value="Result: done\nKey findings: x")
             instance.turns_completed = 1
@@ -146,7 +145,7 @@ class TestSubAgentToolSuccess:
     async def test_defaults_agent_type_to_general_purpose(self, tmp_path: Path) -> None:
         tool, _, _ = _make_wired_tool(tmp_path)
 
-        with patch("codetrail.sub_agent.SubAgent") as MockSubAgent:
+        with patch("codetrail.core.sub_agent.SubAgent") as MockSubAgent:
             instance = MockSubAgent.return_value
             instance.run = AsyncMock(return_value="Result: done\nKey findings: none")
             instance.turns_completed = 1
@@ -160,7 +159,7 @@ class TestSubAgentToolSuccess:
     async def test_empty_result_replaced_with_placeholder(self, tmp_path: Path) -> None:
         tool, _, _ = _make_wired_tool(tmp_path)
 
-        with patch("codetrail.sub_agent.SubAgent") as MockSubAgent:
+        with patch("codetrail.core.sub_agent.SubAgent") as MockSubAgent:
             instance = MockSubAgent.return_value
             instance.run = AsyncMock(return_value="")
             instance.turns_completed = 0
@@ -179,7 +178,7 @@ class TestSubAgentToolSuccess:
 
         tool.on_sub_agent_progress = my_progress  # type: ignore[assignment]
 
-        with patch("codetrail.sub_agent.SubAgent") as MockSubAgent:
+        with patch("codetrail.core.sub_agent.SubAgent") as MockSubAgent:
             instance = MockSubAgent.return_value
             instance.run = AsyncMock(return_value="Result: ok\nKey findings: none")
             instance.turns_completed = 1
@@ -201,7 +200,7 @@ class TestSubAgentToolErrors:
     async def test_sub_agent_exception_returns_error(self, tmp_path: Path) -> None:
         tool, _, _ = _make_wired_tool(tmp_path)
 
-        with patch("codetrail.sub_agent.SubAgent") as MockSubAgent:
+        with patch("codetrail.core.sub_agent.SubAgent") as MockSubAgent:
             instance = MockSubAgent.return_value
             instance.run = AsyncMock(side_effect=RuntimeError("network failure"))
             instance.turns_completed = 0
@@ -220,7 +219,7 @@ class TestSubAgentToolErrors:
         tool, _, _ = _make_wired_tool(tmp_path)
         tool.working_dir = alt_dir
 
-        with patch("codetrail.sub_agent.SubAgent") as MockSubAgent:
+        with patch("codetrail.core.sub_agent.SubAgent") as MockSubAgent:
             instance = MockSubAgent.return_value
             instance.run = AsyncMock(return_value="Result: ok\nKey findings: none")
             instance.turns_completed = 1

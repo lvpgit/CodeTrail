@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from rich.console import Console
 
-from codetrail.api_client import StreamEvent, ThinkingBlock
-from codetrail.ui import REPL, THEME, run_single_prompt
+from codetrail.llm.api_client import StreamEvent, ThinkingBlock
+from codetrail.terminal.ui import REPL, THEME, run_single_prompt
 from tests.conftest import MockAPIClient, make_text_response
 
 
@@ -24,14 +24,14 @@ def model(tmp_path, monkeypatch):
 
     client = MockAPIClient([])
     client.stream_message = stream
-    monkeypatch.setattr("codetrail.ui.Path.home", lambda: tmp_path)
-    monkeypatch.setattr("codetrail.agent.APIClient", lambda settings: client)
-    monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *args, **kwargs: "system")
+    monkeypatch.setattr("codetrail.terminal.ui.Path.home", lambda: tmp_path)
+    monkeypatch.setattr("codetrail.core.agent.APIClient", lambda settings: client)
+    monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *args, **kwargs: "system")
 
 
 @pytest.fixture
 def repl(settings, model):
-    with patch("codetrail.ui.PromptSession"):
+    with patch("codetrail.terminal.ui.PromptSession"):
         app = REPL(settings)
     app.console = Console(file=StringIO(), theme=THEME, width=56, color_system=None)
     return app

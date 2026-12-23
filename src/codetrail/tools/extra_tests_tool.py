@@ -8,12 +8,12 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, ClassVar
 from xml.etree import ElementTree
 
+from codetrail.session.tracing import annotate
 from codetrail.tools.base import BaseTool, ToolResult
 from codetrail.tools.bash_tool import BashTool
-from codetrail.tracing import annotate
 
 if TYPE_CHECKING:
-    from codetrail.verification import Verification
+    from codetrail.core.verification import Verification
 
 
 # 原因采用固定选项，轨迹和报告不需要保存模型原文、用例或用户需求。

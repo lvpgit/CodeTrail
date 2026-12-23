@@ -5,11 +5,15 @@ from copy import deepcopy
 
 import pytest
 
-from codetrail.agent import RECALL_TOOL_TOKENS, Agent, make_user_message
-from codetrail.compaction import estimate_context, estimate_message_tokens, estimate_tool_tokens
-from codetrail.history import validate_history
-from codetrail.tool_pruning import OMITTED_OUTPUT, prune_tool_results
-from codetrail.tracing import span
+from codetrail.context.compaction import (
+    estimate_context,
+    estimate_message_tokens,
+    estimate_tool_tokens,
+)
+from codetrail.context.history import validate_history
+from codetrail.context.tool_pruning import OMITTED_OUTPUT, prune_tool_results
+from codetrail.core.agent import RECALL_TOOL_TOKENS, Agent, make_user_message
+from codetrail.session.tracing import span
 from tests.conftest import MockAPIClient, make_text_response
 from tests.unit.test_history_compaction import text_reply, tool_call, tool_results
 from tests.unit.test_read_dedup import read_turn
@@ -126,7 +130,7 @@ async def test_pruning_fits_without_summary_and_can_be_disabled(
     settings, mock_registry, monkeypatch,
 ):
     """检查实际主请求和会话快照，关闭清理后可以重新发送旧工具原文。"""
-    monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **kw: "sys")
+    monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *a, **kw: "sys")
     client = MockAPIClient([make_text_response("继续")])
     agent = Agent(settings, mock_registry, client=client)
     history = [

@@ -4,22 +4,22 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from codetrail.agent import Agent, AgentCallbacks
-from codetrail.api_client import ToolUseBlock
-from codetrail.history import validate_history
+from codetrail.context.history import validate_history
+from codetrail.core.agent import Agent, AgentCallbacks
+from codetrail.core.verification import MAX_FAILURES, Verification, pytest_targets, requires_pytest
+from codetrail.llm.api_client import ToolUseBlock
+from codetrail.session.tracing import span
+from codetrail.terminal.ui import run_single_prompt
 from codetrail.tools import ToolResult, create_tool_registry
 from codetrail.tools.extra_tests_tool import RunExtraTestsTool
-from codetrail.tracing import span
-from codetrail.ui import run_single_prompt
-from codetrail.verification import MAX_FAILURES, Verification, pytest_targets, requires_pytest
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 
 
 @pytest.fixture
 def agent(settings, monkeypatch):
     """创建离线 Agent，让每个用例自行指定模型回复和 Bash 执行结果。"""
-    monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **k: "system")
-    with patch("codetrail.agent.APIClient"):
+    monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *a, **k: "system")
+    with patch("codetrail.core.agent.APIClient"):
         app = Agent(settings, create_tool_registry(), AgentCallbacks())
     app.registry.get("Bash").execute = AsyncMock()
     return app
@@ -486,10 +486,10 @@ async def test_single_prompt_respects_turn_limit_and_never_prints_false_claim(
     settings, tmp_path, monkeypatch, capsys,
 ):
     """单次命令耗尽轮数后直接报告缺少验证结果，不再调用模型。"""
-    monkeypatch.setattr("codetrail.ui.Path.home", lambda: tmp_path)
+    monkeypatch.setattr("codetrail.terminal.ui.Path.home", lambda: tmp_path)
     settings.max_turns = 1
     client = MockAPIClient([make_text_response("虚假的成功")])
-    with patch("codetrail.agent.APIClient", return_value=client):
+    with patch("codetrail.core.agent.APIClient", return_value=client):
         reply = await run_single_prompt(settings, "/verify 修复函数")
     assert client.call_count == 1
     assert "调用次数上限" in reply

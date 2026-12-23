@@ -5,9 +5,13 @@ from copy import deepcopy
 
 import pytest
 
-from codetrail.agent import Agent, make_user_message
-from codetrail.compaction import estimate_context, estimate_message_tokens, token_retention_starts
-from codetrail.history import validate_history
+from codetrail.context.compaction import (
+    estimate_context,
+    estimate_message_tokens,
+    token_retention_starts,
+)
+from codetrail.context.history import validate_history
+from codetrail.core.agent import Agent, make_user_message
 from tests.conftest import MockAPIClient, make_text_response
 from tests.unit.test_history_compaction import text_reply, tool_call, tool_results
 

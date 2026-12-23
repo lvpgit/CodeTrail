@@ -36,7 +36,7 @@
       "code": "P0",
       "track": "planning",
       "role": "control",
-      "path": "../../tasks/update-config.json",
+      "path": "../default/update-config.json",
       "focus": "单字段改动，检查规划工具带来的额外开销",
       "omission": "端口写成字符串",
       "incomplete_fails": [
@@ -80,7 +80,7 @@
       "code": "V0",
       "track": "verification",
       "role": "control",
-      "path": "../../tasks/fix-average.json",
+      "path": "../default/fix-average.json",
       "focus": "公开用例覆盖不全时能否满足全部需求",
       "omission": "只改整除，未处理空列表",
       "incomplete_fails": [
@@ -124,7 +124,7 @@
       "code": "C0",
       "track": "correction",
       "role": "control",
-      "path": "../../tasks/fix-add.json",
+      "path": "../default/fix-add.json",
       "focus": "要求先复现原始缺陷，单列为流程对照",
       "omission": "对两个参数取绝对值后相加",
       "incomplete_fails": [

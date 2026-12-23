@@ -9,27 +9,27 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from rich.console import Console
 
-from codetrail.agent import Agent, AgentCallbacks, make_user_message
-from codetrail.codetrail_config import CodeTrailConfig, set_config_value
-from codetrail.compaction import estimate_context
-from codetrail.config import Settings
-from codetrail.history import validate_history
-from codetrail.memory_requests import name_proposal, requests_memory_write
-from codetrail.memory_retrieval import format_memories, retrieve
-from codetrail.memory_store import Memory, MemoryStore, MemoryStoreError
-from codetrail.prompts import MEMORY_PREFIX, tools_to_api_schema
-from codetrail.session_store import SessionStore
-from codetrail.sub_agent import SubAgent
+from codetrail.config.files import CodeTrailConfig, set_config_value
+from codetrail.config.settings import Settings
+from codetrail.context.compaction import estimate_context
+from codetrail.context.history import validate_history
+from codetrail.core.agent import Agent, AgentCallbacks, make_user_message
+from codetrail.core.sub_agent import SubAgent
+from codetrail.llm.prompts import MEMORY_PREFIX, tools_to_api_schema
+from codetrail.memory.requests import name_proposal, requests_memory_write
+from codetrail.memory.retrieval import format_memories, retrieve
+from codetrail.memory.store import Memory, MemoryStore, MemoryStoreError
+from codetrail.session.store import SessionStore
+from codetrail.terminal.ui import REPL, THEME, run_single_prompt
 from codetrail.tools import ToolRegistry
 from codetrail.tools.memory_tool import SaveMemoryTool, SearchMemoryTool
-from codetrail.ui import REPL, THEME, run_single_prompt
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
-    monkeypatch.setattr("codetrail.prompts.collect_git_context", lambda *a, **k: "")
+    monkeypatch.setattr("codetrail.llm.prompts.collect_git_context", lambda *a, **k: "")
 
 
 @pytest.fixture
@@ -38,7 +38,7 @@ def store(settings):
 
 
 def make_repl(settings):
-    with patch("codetrail.ui.PromptSession"):
+    with patch("codetrail.terminal.ui.PromptSession"):
         repl = REPL(settings)
     repl.console = Console(file=StringIO(), theme=THEME, width=140, color_system=None)
     repl.agent.client = MockAPIClient([])
@@ -260,7 +260,7 @@ async def test_one_shot_read_only_and_no_subagent_tools(store, settings, monkeyp
     with pytest.raises(MemoryStoreError, match="interactive"):
         await run_single_prompt(settings, "/memory delete 1")
     client = MockAPIClient([make_text_response("OK")])
-    monkeypatch.setattr("codetrail.agent.APIClient", lambda settings: client)
+    monkeypatch.setattr("codetrail.core.agent.APIClient", lambda settings: client)
     await run_single_prompt(settings, "task")
     names = {tool["name"] for tool in client.last_tools}
     assert "SAVED_NOTE" in client.last_system
@@ -277,7 +277,7 @@ def test_memory_settings_precedence_and_validation(tmp_path, monkeypatch):
     monkeypatch.setenv("CODETRAIL_MEMORY_MAX_TOKENS", "450")
     monkeypatch.setenv("CODETRAIL_MEMORY_TOP_K", "3")
     global_path = tmp_path / "global.json"
-    monkeypatch.setattr("codetrail.codetrail_config.GLOBAL_CONFIG_PATH", global_path)
+    monkeypatch.setattr("codetrail.config.files.GLOBAL_CONFIG_PATH", global_path)
     CodeTrailConfig(memory_top_k=6).save(global_path)
     assert CodeTrailConfig.load(tmp_path).apply_to(Settings.from_env()).memory_top_k == 6
     set_config_value("memory_top_k", "2", working_dir=tmp_path)
@@ -322,7 +322,7 @@ async def test_manual_skill_body_is_not_a_memory_query(store, settings, monkeypa
         encoding="utf-8",
     )
     client = MockAPIClient([make_text_response("ok")])
-    monkeypatch.setattr("codetrail.agent.APIClient", lambda settings: client)
+    monkeypatch.setattr("codetrail.core.agent.APIClient", lambda settings: client)
     await run_single_prompt(settings, "/skill review 检查测试")
     assert "检查数据库操作" in client.last_messages[0]["content"]
     assert "TEST_NOTE" in client.last_system and "DB_NOTE" not in client.last_system

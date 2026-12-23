@@ -5,17 +5,17 @@ from copy import deepcopy
 
 import pytest
 
-from codetrail.agent import Agent, make_user_message
-from codetrail.compaction import (
+from codetrail.context.compaction import (
     deduplicate_reads,
     estimate_context,
     estimate_message_tokens,
     fit_request,
 )
-from codetrail.history import validate_history
-from codetrail.read_preview import format_read, preview_read
+from codetrail.context.history import validate_history
+from codetrail.context.read_preview import format_read, preview_read
+from codetrail.core.agent import Agent, make_user_message
+from codetrail.session.tracing import span
 from codetrail.tools import FileReadTool, ToolRegistry
-from codetrail.tracing import span
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 from tests.unit.test_history_compaction import text_reply, tool_call, tool_results
 
@@ -104,7 +104,7 @@ def test_no_reference_to_missing_lines_when_over_budget(tmp_path):
 
 async def test_read_again_before_budget_and_restore(settings, monkeypatch):
     """真实执行两次读取，只有发送副本去重。重启后能关闭去重，磁盘修改也不会污染旧历史。"""
-    monkeypatch.setattr("codetrail.agent.build_system_prompt", lambda *a, **kw: "sys")
+    monkeypatch.setattr("codetrail.core.agent.build_system_prompt", lambda *a, **kw: "sys")
     path = settings.working_dir / "a.txt"
     path.write_text("\n".join(LINES), encoding="utf8")
     registry = ToolRegistry()

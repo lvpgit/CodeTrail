@@ -7,12 +7,12 @@ from unittest.mock import AsyncMock
 import pytest
 from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
 
-from codetrail.agent import Agent, AgentCallbacks
-from codetrail.api_client import ToolUseBlock
-from codetrail.codetrail_config import CodeTrailConfig, set_config_value
-from codetrail.config import Settings
-from codetrail.mcp_client import MCPManager, exposed_tool_name, result_to_tool_result
-from codetrail.mcp_config import parse_mcp_servers, resolve_environment
+from codetrail.config.files import CodeTrailConfig, set_config_value
+from codetrail.config.settings import Settings
+from codetrail.core.agent import Agent, AgentCallbacks
+from codetrail.llm.api_client import ToolUseBlock
+from codetrail.mcp.client import MCPManager, exposed_tool_name, result_to_tool_result
+from codetrail.mcp.config import parse_mcp_servers, resolve_environment
 from codetrail.tools.base import ToolRegistry
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 
@@ -36,7 +36,7 @@ def test_invalid_config_is_rejected(raw):
 
 def test_config_roundtrip_and_local_empty_disables_global(tmp_path, monkeypatch):
     path = tmp_path / "global.json"
-    monkeypatch.setattr("codetrail.codetrail_config.GLOBAL_CONFIG_PATH", path)
+    monkeypatch.setattr("codetrail.config.files.GLOBAL_CONFIG_PATH", path)
     CodeTrailConfig(mcp_servers={"global": config()}).save(path)
     assert CodeTrailConfig.load(tmp_path).apply_to(Settings()).mcp_servers == {"global": config()}
     set_config_value("mcp_servers", "{}", working_dir=tmp_path)
@@ -90,7 +90,7 @@ class FakeClient:
 @pytest.fixture
 def fake(monkeypatch):
     client = FakeClient()
-    monkeypatch.setattr("codetrail.mcp_client.Client", lambda *a, **k: client)
+    monkeypatch.setattr("codetrail.mcp.client.Client", lambda *a, **k: client)
     return client
 
 
@@ -174,7 +174,7 @@ async def test_start_failure_and_disabled_server_do_not_block_other_tools(monkey
     async def broken(*args, **kwargs):
         raise RuntimeError("secret-token-must-not-leak")
         yield
-    monkeypatch.setattr("codetrail.mcp_client.Client", broken)
+    monkeypatch.setattr("codetrail.mcp.client.Client", broken)
     registry = ToolRegistry()
     configs = parse_mcp_servers({"broken": config(), "disabled": config(enabled=False)})
     async with MCPManager(configs, registry, tmp_path) as manager:
@@ -192,7 +192,7 @@ async def test_cancelled_start_closes_owner_context(monkeypatch, tmp_path):
             yield
         finally:
             closed.set()
-    monkeypatch.setattr("codetrail.mcp_client.Client", hanging)
+    monkeypatch.setattr("codetrail.mcp.client.Client", hanging)
     async with MCPManager(
         parse_mcp_servers({"slow": config(timeout=0.05)}), ToolRegistry(), tmp_path,
     ) as manager:

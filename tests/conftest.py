@@ -11,15 +11,14 @@ from typing import Any, AsyncGenerator
 
 import pytest
 
-from codetrail.api_client import (
+from codetrail.config.settings import Settings
+from codetrail.llm.api_client import (
     AssistantResponse,
     StreamEvent,
     TextBlock,
     ToolUseBlock,
 )
-from codetrail.config import Settings
 from codetrail.tools.base import BaseTool, ToolRegistry, ToolResult
-
 
 # ---------------------------------------------------------------------------
 # 基础 fixture
@@ -164,7 +163,7 @@ class MockAPIClient:
     """
 
     def __init__(self, responses: list[AssistantResponse]) -> None:
-        from codetrail.api_client import TokenUsage
+        from codetrail.llm.api_client import TokenUsage
         self._responses = list(responses)
         self.usage = TokenUsage()
         self.call_count: int = 0

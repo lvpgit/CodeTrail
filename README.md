@@ -58,7 +58,7 @@ test -e .env || cp .env.example .env
 尝试提交一条只读任务。
 
 ```text
-阅读 src/codetrail/agent.py，解释一次用户输入为什么会触发多次模型请求。只读代码，不修改文件。
+阅读 src/codetrail/core/agent.py，解释一次用户输入为什么会触发多次模型请求。只读代码，不修改文件。
 ```
 
 普通任务和生成历史摘要会请求模型，可能产生费用。用 `/usage` 查看累计 Token 用量，输入 `/exit` 退出。
@@ -110,7 +110,7 @@ codetrail --help
 
 输入 `/trace` 查看每次验证的退出码和纠错反馈。只想了解测试现状时，可以直接要求“只运行测试并报告结果，不要改代码”。
 
-主 Agent 负责修改代码、运行已有测试，独立验证器 [Verifier](src/codetrail/verifier.py) 负责找出已有断言遗漏的场景。普通对话中，本轮通过 `Edit` 或 `Write` 改过文件并跑通 pytest 后，程序才会请求验证器。明确要求验证时（如 `/verify`），已有测试通过即可触发。验证器可以提出 [RunExtraTests](src/codetrail/tools/extra_tests_tool.py) 补测，也可以用 `SkipExtraTests` 说明跳过原因。
+主 Agent 负责修改代码、运行已有测试，独立验证器 [Verifier](src/codetrail/core/verifier.py) 负责找出已有断言遗漏的场景。普通对话中，本轮通过 `Edit` 或 `Write` 改过文件并跑通 pytest 后，程序才会请求验证器。明确要求验证时（如 `/verify`），已有测试通过即可触发。验证器可以提出 [RunExtraTests](src/codetrail/tools/extra_tests_tool.py) 补测，也可以用 `SkipExtraTests` 说明跳过原因。
 
 每次复核会用同一个模型发起独立请求，发送本轮需求、相关源码及测试片段和 pytest 结果。仅在强制补测因输出达到上限而截断时，程序会再请求一次最小用例，两次请求都计入用量。`/trace` 能查看验证器的调用和决策。若要求已有测试与补测都通过，请使用下面的命令。验证器未能给出有效用例时，强制补测会明确报告未完成。
 
@@ -205,7 +205,7 @@ codetrail --help
 
 ```text
 /skills
-/skill code-review 审查 src/codetrail/agent.py 的工具调度逻辑
+/skill code-review 审查 src/codetrail/core/agent.py 的工具调度逻辑
 /skill write-test 为 normalize_key 补充边界测试
 ```
 
@@ -280,17 +280,29 @@ python -m codetrail --config mcp.http.example.json
 
 ## 开发与测试
 
-从 [CLI 入口](src/codetrail/main.py) 和[终端交互](src/codetrail/ui.py) 开始，沿 [Agent 主循环](src/codetrail/agent.py) 查看[流式请求](src/codetrail/api_client.py)、[工具注册与执行](src/codetrail/tools/base.py)和[子任务委派](src/codetrail/sub_agent.py)。
+```text
+src/codetrail/
+├── main.py、terminal/   命令入口、终端交互和斜杠命令
+├── config/             配置文件、环境变量与运行参数
+├── core/               Agent 主循环、子任务、规划、验证和 Skill
+├── llm/                系统提示词和模型请求
+├── tools/、mcp/         工具注册与执行、MCP 服务接入
+├── context/            历史消息、上下文压缩与工具结果清理
+├── session/            会话恢复和执行轨迹
+└── memory/             项目长期记忆的存储与检索
+```
+
+从 [CLI 入口](src/codetrail/main.py) 和[终端交互](src/codetrail/terminal/ui.py) 开始，沿 [Agent 主循环](src/codetrail/core/agent.py) 查看[流式请求](src/codetrail/llm/api_client.py)、[工具注册与执行](src/codetrail/tools/base.py)和[子任务委派](src/codetrail/core/sub_agent.py)。
 
 | 机制 | 源码入口 |
 |---|---|
-| 上下文管理 | [交互边界](src/codetrail/history.py)、[预算与摘要](src/codetrail/compaction.py)、[长文件预览](src/codetrail/read_preview.py) |
-| 任务规划 | [清单状态和校验](src/codetrail/planning.py)、[TodoWrite 工具](src/codetrail/tools/todo_tool.py) |
-| 测试验证与自我纠错 | [验证条件与执行结果](src/codetrail/verification.py)、[主循环与反馈](src/codetrail/agent.py) |
-| 会话与记忆 | [状态校验](src/codetrail/session_state.py)、[会话存储](src/codetrail/session_store.py)、[记忆存储](src/codetrail/memory_store.py)、[记忆检索](src/codetrail/memory_retrieval.py) |
-| 扩展能力 | [Skill 目录](src/codetrail/skills.py)、[MCP 客户端](src/codetrail/mcp_client.py) |
+| 上下文管理 | [交互边界](src/codetrail/context/history.py)、[预算与摘要](src/codetrail/context/compaction.py)、[长文件预览](src/codetrail/context/read_preview.py) |
+| 任务规划 | [清单状态和校验](src/codetrail/core/planning.py)、[TodoWrite 工具](src/codetrail/tools/todo_tool.py) |
+| 测试验证与自我纠错 | [验证条件与执行结果](src/codetrail/core/verification.py)、[主循环与反馈](src/codetrail/core/agent.py) |
+| 会话与记忆 | [状态校验](src/codetrail/session/state.py)、[会话存储](src/codetrail/session/store.py)、[记忆存储](src/codetrail/memory/store.py)、[记忆检索](src/codetrail/memory/retrieval.py) |
+| 扩展能力 | [Skill 目录](src/codetrail/core/skills.py)、[MCP 客户端](src/codetrail/mcp/client.py) |
 | 命令执行 | [进程启动、超时与清理](src/codetrail/tools/bash_tool.py) |
-| 执行轨迹 | [步骤计时、层级记录与 SQLite 存储](src/codetrail/tracing.py) |
+| 执行轨迹 | [步骤计时、层级记录与 SQLite 存储](src/codetrail/session/tracing.py) |
 
 安装开发依赖并激活虚拟环境后，可先用模拟模型和临时数据库运行以下测试，无需付费模型。
 
@@ -303,6 +315,8 @@ python -m pytest tests/unit/test_session_store.py tests/unit/test_history_compac
 运行完整测试使用 `python -m pytest tests -q`。部分集成测试会创建本地进程、监听本机临时端口或检查进程退出，需要相应的系统权限。
 
 ## 独立评测
+
+[评测目录导航](evals/README.md)列出了框架、专项实验、阶段性对照和题库的位置。阅读执行流程从 `framework/` 开始，查看每个实验组开启的能力从 `experiments/groups.py` 开始。
 
 在仓库根目录运行 [评测入口](evals/run.py)，与日常对话分开。默认回放预设模型回复，实际执行工具和独立评分。需要安装开发依赖中的 pytest。
 
@@ -349,7 +363,7 @@ python -m evals.run --dataset agent-v3 --holdout --list
 python -m evals.run --dataset agent-v3 --holdout --compare-verification --include-auto --list
 
 # 离线校准新题，再回放回归集
-python -m pytest -q evals/datasets/agent-v3/test_holdout.py
+python -m pytest -q evals/calibration/test_agent_v3.py
 python -m evals.run --dataset agent-regression --concurrency 3
 ```
 
@@ -459,7 +473,7 @@ python -m evals.run --dataset agent-v3 --holdout --concurrency 3 --list
 
 ### 单独评测 Verifier
 
-用 [evals.verifier](evals/verifier.py) 独立检查补测能否发现已知缺陷。每题只给验证器公开需求、规则、函数签名和已有测试。生成一份补测后，分别运行在固定的正确版和缺陷版上。报告统计有效补测率、缺陷检出率、正确实现误判率和耗时。
+用 [evals.verifier](evals/experiments/verifier/run.py) 独立检查补测能否发现已知缺陷。每题只给验证器公开需求、规则、函数签名和已有测试。生成一份补测后，分别运行在固定的正确版和缺陷版上。报告统计有效补测率、缺陷检出率、正确实现误判率和耗时。
 
 ```powershell
 # 离线校准六道开发题，执行预设补测，不请求模型

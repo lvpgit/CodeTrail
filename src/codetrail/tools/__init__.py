@@ -5,11 +5,11 @@
 
 from __future__ import annotations
 
-# --- 基础类，优先导入 ---
-from codetrail.tools.base import BaseTool, ToolRegistry, ToolResult
-
 # --- 具体工具实现 ---
 from codetrail.tools.ask_user_tool import AskUserTool
+
+# --- 基础类，优先导入 ---
+from codetrail.tools.base import BaseTool, ToolRegistry, ToolResult
 from codetrail.tools.bash_tool import BashTool
 from codetrail.tools.extra_tests_tool import RunExtraTestsTool
 from codetrail.tools.file_edit_tool import FileEditTool

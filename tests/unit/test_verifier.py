@@ -5,13 +5,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from codetrail.agent import Agent
-from codetrail.api_client import ToolUseBlock
-from codetrail.compaction import estimate_context
-from codetrail.history import validate_history
+from codetrail.context.compaction import estimate_context
+from codetrail.context.history import validate_history
+from codetrail.core.agent import Agent
+from codetrail.core.verifier import Verifier
+from codetrail.llm.api_client import ToolUseBlock
+from codetrail.session.tracing import span
 from codetrail.tools import ToolResult, create_tool_registry
-from codetrail.tracing import span
-from codetrail.verifier import Verifier
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 
 
@@ -205,7 +205,7 @@ async def test_timeout_does_not_count_as_passing_extra_tests(settings, monkeypat
     agent = offline_agent(
         settings, [passing_suite(), make_text_response("done")], require_extra_tests=mandatory,
     )
-    monkeypatch.setattr("codetrail.verifier.request_model", AsyncMock(side_effect=TimeoutError))
+    monkeypatch.setattr("codetrail.core.verifier.request_model", AsyncMock(side_effect=TimeoutError))
     with span("chat") as trace:
         answer = await agent.run("/verify 检查函数")
     assert any(s.kind == "verifier" and s.status == "error" for s in trace.children)

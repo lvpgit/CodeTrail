@@ -12,8 +12,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from codetrail.config import Settings
-from codetrail.ui import REPL, _close_connections
+from codetrail.config.settings import Settings
+from codetrail.terminal.ui import REPL, _close_connections
 
 # ---------------------------------------------------------------------------
 # 测试 fixture
@@ -40,8 +40,8 @@ def repl(repl_settings, tmp_path) -> REPL:
     模拟 PromptSession，避免依赖真实终端；历史文件使用临时目录，不写入真实用户目录。
     """
     with (
-        patch("codetrail.ui.PromptSession"),
-        patch("codetrail.ui.Path.home", return_value=tmp_path),
+        patch("codetrail.terminal.ui.PromptSession"),
+        patch("codetrail.terminal.ui.Path.home", return_value=tmp_path),
     ):
         r = REPL(repl_settings)
     r._print_welcome = lambda: None
@@ -167,7 +167,7 @@ async def test_windows_reset_is_ignored_only_during_socket_shutdown():
     try:
         loop.call_exception_handler(closing)
         sock.close.assert_not_called()
-        with patch("codetrail.ui.sys", platform="win32"):
+        with patch("codetrail.terminal.ui.sys", platform="win32"):
             await _close_connections(connections)
         sock.close.assert_called_once_with()
         assert callback.__self__._sock is None
@@ -182,6 +182,6 @@ async def test_close_failure_propagates_and_restores_handler():
     previous = loop.get_exception_handler()
     connections = AsyncExitStack()
     connections.push_async_callback(AsyncMock(side_effect=ConnectionResetError("close failed")))
-    with patch("codetrail.ui.sys", platform="win32"), pytest.raises(ConnectionResetError):
+    with patch("codetrail.terminal.ui.sys", platform="win32"), pytest.raises(ConnectionResetError):
         await _close_connections(connections)
     assert loop.get_exception_handler() is previous

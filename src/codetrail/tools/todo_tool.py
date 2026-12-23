@@ -3,10 +3,10 @@
 from pathlib import Path
 from typing import ClassVar
 
-from codetrail.planning import MAX_CONTENT, MAX_TODOS, STATUSES, Plan, validate_todos
+from codetrail.core.planning import MAX_CONTENT, MAX_TODOS, STATUSES, Plan, validate_todos
+from codetrail.core.verification import Verification
+from codetrail.session.tracing import annotate
 from codetrail.tools.base import BaseTool, ToolResult
-from codetrail.tracing import annotate
-from codetrail.verification import Verification
 
 
 class TodoWriteTool(BaseTool):

@@ -9,9 +9,9 @@ import anthropic
 import pytest
 from rich.console import Console
 
-from codetrail.session_state import SessionState
-from codetrail.session_store import SessionStoreError
-from codetrail.ui import REPL, THEME
+from codetrail.session.state import SessionState
+from codetrail.session.store import SessionStoreError
+from codetrail.terminal.ui import REPL, THEME
 from tests.conftest import MockAPIClient, make_text_response, make_tool_use_response
 from tests.unit.test_session_store import state_for
 
@@ -20,8 +20,8 @@ from tests.unit.test_session_store import state_for
 def make_repl(settings, tmp_path):
     def create():
         with (
-            patch("codetrail.ui.Path.home", return_value=tmp_path),
-            patch("codetrail.ui.PromptSession"),
+            patch("codetrail.terminal.ui.Path.home", return_value=tmp_path),
+            patch("codetrail.terminal.ui.PromptSession"),
         ):
             repl = REPL(settings)
         repl.console = Console(file=StringIO(), theme=THEME, width=180, color_system=None)
@@ -296,14 +296,14 @@ async def test_restored_tool_history_is_context_and_is_not_replayed(make_repl, s
 
 
 async def test_single_prompt_does_not_use_session_storage(settings, monkeypatch):
-    from codetrail.ui import run_single_prompt
+    from codetrail.terminal.ui import run_single_prompt
 
-    monkeypatch.setattr("codetrail.ui.Path.home", lambda: settings.working_dir)
+    monkeypatch.setattr("codetrail.terminal.ui.Path.home", lambda: settings.working_dir)
 
     with (
-        patch("codetrail.ui.Agent.run", return_value="single response"),
-        patch("codetrail.api_client.APIClient.close") as close,
-        patch("codetrail.ui.SessionStore", side_effect=AssertionError("Unexpected storage")),
+        patch("codetrail.terminal.ui.Agent.run", return_value="single response"),
+        patch("codetrail.llm.api_client.APIClient.close") as close,
+        patch("codetrail.terminal.ui.SessionStore", side_effect=AssertionError("Unexpected storage")),
     ):
         assert await run_single_prompt(settings, "one question") == "single response"
         close.assert_awaited_once()
@@ -406,7 +406,7 @@ async def test_unused_manual_summary_preserves_database_and_context(
 
 def test_summary_config_can_be_changed_live(make_repl, monkeypatch, tmp_path):
     """确认终端调整预算后，下一轮直接使用新值。"""
-    monkeypatch.setattr("codetrail.codetrail_config.GLOBAL_CONFIG_PATH", tmp_path / "global.json")
+    monkeypatch.setattr("codetrail.config.files.GLOBAL_CONFIG_PATH", tmp_path / "global.json")
     repl = make_repl()
     repl._handle_command("/config set auto_compact false")
     repl._handle_command("/config set deduplicate_reads false")
@@ -493,11 +493,11 @@ def test_history_empty_and_invalid_arguments(make_repl):
 
 
 async def test_repl_mcp_tools_are_available_then_closed(make_repl, monkeypatch):
-    from codetrail.mcp_client import exposed_tool_name
+    from codetrail.mcp.client import exposed_tool_name
     from tests.unit.test_mcp import FakeClient, config
 
     client = FakeClient()
-    monkeypatch.setattr("codetrail.mcp_client.Client", lambda *a, **k: client)
+    monkeypatch.setattr("codetrail.mcp.client.Client", lambda *a, **k: client)
     repl = make_repl()
     repl.settings.mcp_servers = {"demo": config()}
     name = exposed_tool_name("demo", "lookup")
@@ -515,19 +515,19 @@ async def test_repl_mcp_tools_are_available_then_closed(make_repl, monkeypatch):
 
 
 async def test_single_prompt_connects_and_closes_mcp(settings, monkeypatch):
-    from codetrail.mcp_client import exposed_tool_name
-    from codetrail.ui import run_single_prompt
+    from codetrail.mcp.client import exposed_tool_name
+    from codetrail.terminal.ui import run_single_prompt
     from tests.unit.test_mcp import FakeClient, config
 
-    monkeypatch.setattr("codetrail.ui.Path.home", lambda: settings.working_dir)
+    monkeypatch.setattr("codetrail.terminal.ui.Path.home", lambda: settings.working_dir)
     client = FakeClient()
-    monkeypatch.setattr("codetrail.mcp_client.Client", lambda *a, **k: client)
+    monkeypatch.setattr("codetrail.mcp.client.Client", lambda *a, **k: client)
     settings.mcp_servers = {"demo": config()}
     model = MockAPIClient([
         make_tool_use_response(exposed_tool_name("demo", "lookup"), "external-1", {}),
         make_text_response("done"),
     ])
-    monkeypatch.setattr("codetrail.agent.APIClient", lambda settings: model)
+    monkeypatch.setattr("codetrail.core.agent.APIClient", lambda settings: model)
     assert await run_single_prompt(settings, "look it up") == "done"
     assert client.closed and client.calls == [("lookup", {})]
 

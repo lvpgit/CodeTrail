@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from codetrail.read_preview import format_read
+from codetrail.context.read_preview import format_read
 from codetrail.tools.base import BaseTool, ToolResult
 from codetrail.utils import is_binary, read_text_safe, safe_resolve
 
