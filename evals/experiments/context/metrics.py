@@ -1,6 +1,38 @@
-"""按对话轮次统计上下文实验的模型用量、压缩次数和日志补读次数。"""
+"""把多轮会话的验收结果和执行记录转换成分项成绩及逐轮用量。"""
 
 LIVE_CONTEXT_UNIT = "full_input_plus_output"
+
+
+def delivered(row: dict) -> bool:
+    """判断问答题是否正常交付，只忽略中间确认错误，保留工具约束和整条答案的检查。"""
+    checks = row["checks"]
+    if row["status"] == "error" or not checks.get("end_turn") or not checks.get("answer"):
+        return False
+    return all(ok for key, ok in checks.items() if not key.startswith("ack_"))
+
+
+def answer_quality(rows: list[dict]) -> dict:
+    """分开统计同组问答的交付、确认、JSON 格式和内容，不修改原始判分。"""
+    scored = [r for r in rows if r["status"] != "error"]
+    # 按实际收到的确认统计，快照跳过的轮次和中断后尚未发出的请求不进入分母。
+    acks = [e["ack"] for r in scored for e in r["trace"] if "ack" in e]
+    correct = sum(r["checks"].get("answer") is True for r in scored)
+    parsed = content = 0
+    for row in scored:
+        ctx = row.get("context", {})
+        issues = ctx.get("json_issues")
+        if issues is not None and "format" not in issues:
+            parsed += 1
+        # 只有整个对象的字段、类型、值均正确才计入内容命中。缺少诊断的旧记录不推定命中。
+        if row["checks"].get("answer") or ctx.get("embedded_json_issues") == {}:
+            content += 1
+    return {
+        "scored": len(scored), "errors": len(rows) - len(scored),
+        "strict": sum(r["status"] == "passed" for r in scored),
+        "delivered": sum(delivered(r) for r in scored),
+        "ack_ok": sum(acks), "ack_total": len(acks),
+        "json_objects": parsed, "answer_correct": correct, "content_correct": content,
+    }
 
 
 def context_metrics(

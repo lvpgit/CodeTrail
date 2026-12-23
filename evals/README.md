@@ -66,4 +66,16 @@ python -m evals.run --dataset context-comparison --list
 python -m evals.run --dataset context-comparison --concurrency 3
 ```
 
-先看完整通过数和最终交付，再看同题双方均通过的用量差。离线只估算输入，无法证明模型会自主召回。真实对照在第二条命令后追加 `--live --model deepseek-v4.1-flash-1017`，会产生费用。
+离线只估算输入，无法证明模型会自主召回。真实对照在第二条命令后追加 `--live --model deepseek-v4.1-flash-1017`，会产生费用。
+
+### 看懂问答题的判分
+
+例如，中间要求只回复 `OK`，模型却回复了“OK，已记录”。它按要求读取了日志，最后也交付了完全正确的 JSON。报告会同时记录这次确认不合规、最终交付合格和严格验收失败。
+
+| 看什么 | 判定条件 | 用途 |
+| --- | --- | --- |
+| 严格通过 | 指定工具操作、中间确认、最终答案和正常结束等检查全部通过 | 原成绩和命令退出码，主表只比较两边都严格通过的配对 |
+| 交付合格 | 只忽略中间确认，仍要求整条答案正确并满足其他检查 | 辅助表单独比较两边都交付合格的问答 |
+| 内容吻合 | 整条答案正确，或从多余文字中提取的 JSON 字段、类型、值完全正确 | 仅用于区分格式错误与内容错误，不放宽验收 |
+
+精确 `OK` 按收到的确认轮次统计，其余指标按会话统计。即使内容正确，模型也可能通过补读得到答案。判断信息是否被保留时还需看工具轨迹。[分项统计](experiments/context/metrics.py)和[同题配对](experiments/context/report.py)的结果保存在 `summary.json` 的 `context.quality`、`context.pairs` 和 `context.delivery_pairs` 中。

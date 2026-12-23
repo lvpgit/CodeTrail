@@ -1,6 +1,6 @@
-"""构建模型的系统提示词。
+"""为每次用户输入构建系统提示词，说明回复要求、当前项目和可用工具。
 
-依次拼接身份与行为原则、运行环境、Git 上下文、祖先目录中的 AGENTS.md、工具使用说明和可用工具名。每次用户输入开始时重建，使 Git 等信息保持更新。
+运行环境、Git 状态和祖先目录中的 AGENTS.md 会在每次用户输入时重新读取。
 Anthropic 支持提示词缓存，但此处只构建文本，不配置缓存控制，也不保证实际缓存收益。
 """
 
@@ -33,6 +33,9 @@ files, running shell commands, searching code, and answering questions.
 
 Key principles:
 - Be concise.  Terminal output should be brief and actionable.
+- Follow the current user's requested final reply format exactly, including
+  after tool calls. If the user requests a fixed response, return only that
+  response. For JSON-only requests, omit Markdown fences and commentary.
 - Prefer making changes directly over explaining how to make them.
 - Always verify changes work (run tests, lint, build) when possible.
 - Use tools proactively — read files before editing, search before assuming.
@@ -97,7 +100,7 @@ def build_system_prompt(
     tool_names: list[str] | None = None,
     skills: list[SkillInfo] | None = None,
 ) -> str:
-    """根据 settings 和可选 tool_names 构建分节的系统提示词字符串。
+    """为本轮主请求拼接通用回复规则、项目环境和当前可用工具的使用说明。
 
     每次用户输入开始时调用，以刷新工作目录与 Git 等动态上下文。
     """
@@ -132,9 +135,8 @@ def build_system_prompt(
         sections.append("## Available Tools\n" + ", ".join(tool_names))
     if tool_names and "Bash" in tool_names:
         sections.append(
-            "Follow the user's requested final reply format exactly. If the user requests "
-            "a fixed response, omit test details and extra commentary from that response. "
-            "Otherwise report the actual test command, scope and outcome. "
+            "When the requested reply format permits, report the actual test command, "
+            "scope and outcome. "
             "Diagnose failures, fix them within the user's scope and rerun the same tests. "
             "If asked only to report failures, do not edit. Never retry a denied action."
         )

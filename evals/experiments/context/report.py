@@ -2,13 +2,13 @@
 
 from collections import defaultdict
 
-from evals.experiments.context.metrics import LIVE_CONTEXT_UNIT
+from evals.experiments.context.metrics import LIVE_CONTEXT_UNIT, answer_quality, delivered
 from evals.experiments.groups import CURRENT_VARIANTS, WITH_DEDUP
 from evals.pilots.context import DEDUP_VARIANTS, PRUNE_VARIANTS, QUOTE_VARIANTS, RECENT_VARIANTS
 
 
-def context_pairs(rows: list[dict]) -> dict:
-    """按题目和重复编号对比两组用量，只把双方完整交付且用量已知的会话计入节省比例。"""
+def context_pairs(rows: list[dict], *, delivery_only: bool = False) -> dict:
+    """比较同题同次的用量，默认要求双方严格通过，辅助对照只放宽中间确认。"""
     by_trial = defaultdict(dict)
     for row in rows:
         by_trial[row["code"], row["repeat"]][row["variant"]] = row
@@ -25,9 +25,11 @@ def context_pairs(rows: list[dict]) -> dict:
             if variant not in group or reference not in group:
                 continue
             left, right = group[reference], group[variant]
-            if left.get("history_sha256") != right.get("history_sha256") or any(
-                r["status"] != "passed" or r["context"]["total"] is None for r in (left, right)
-            ):
+            eligible = all(
+                delivered(r) if delivery_only else r["status"] == "passed" for r in (left, right)
+            )
+            if (not eligible or left.get("history_sha256") != right.get("history_sha256")
+                    or any(r["context"]["total"] is None for r in (left, right))):
                 excluded += 1
                 continue
             baseline += left["context"]["total"]
@@ -51,6 +53,28 @@ def context_pairs(rows: list[dict]) -> dict:
             if trials:
                 result[variant]["trials"] = trials
     return result
+
+
+def quality_table(groups: dict) -> list[str]:
+    """展示各组问答的验收结果，让读者看出失败发生在中间确认、最终格式还是内容。"""
+    lines = [
+        "### 多轮问答分项验收", "",
+        "严格通过决定原成绩。交付合格只忽略中间确认，仍要求按规定操作、正常结束且整条答案正确。"
+        "精确 OK 按实际确认轮次统计。其余列按会话统计，运行异常单列。", "",
+        "可解析指整条回复是 JSON 对象。内容吻合还包括从额外文字中提取到完全正确对象的情况，"
+        "仅供诊断，不证明信息来自记忆，也不计为交付合格。", "",
+        "| 组别 | 已判分 | 异常 | 严格通过 | 交付合格 | 精确 OK |"
+        " 可解析 | 整条答案正确 | 内容吻合 |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for name, counts in groups.items():
+        ack = f"{counts['ack_ok']}/{counts['ack_total']}" if counts["ack_total"] else "—"
+        lines.append(
+            f"| {name} | {counts['scored']} | {counts['errors']} | {counts['strict']} | "
+            f"{counts['delivered']} | {ack} | {counts['json_objects']} | "
+            f"{counts['answer_correct']} | {counts['content_correct']} |"
+        )
+    return [*lines, ""]
 
 
 def current_table(meta: dict, rows: list[dict]) -> list[str]:
@@ -270,6 +294,17 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
         "**仅供离线校准。** 回复、摘要和交付物由脚本提供，估算只计请求输入。"
         "不能据此判断真实模型是否记住了要求或实际节省了多少费用。", "",
     ]
+    # 问答题单列，避免把改文件、跑测试等任务算入回答格式统计。
+    answers = [r for r in rows if r.get("kind") == "answer"]
+    delivery_pairs = {}
+    if answers:
+        by_variant = defaultdict(list)
+        for row in answers:
+            by_variant[row["variant"]].append(row)
+        quality = {name: answer_quality(group) for name, group in by_variant.items()}
+        delivery_pairs = context_pairs(answers, delivery_only=True)
+        summary["context"].update(quality=quality, delivery_pairs=delivery_pairs)
+        lines += quality_table(quality)
     if fixed:
         lines += fixed_history_table(rows)
     elif not any(r["variant"] in CURRENT_VARIANTS.values() for r in rows):
@@ -332,12 +367,18 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
         scope = "从同一快照的压缩检查开始计算" if fixed else "统计整段会话"
         lines += [
             "### 同题用量对照", "",
-            "按题号与重复编号匹配，只比较两边均完整交付且用量已知的配对。"
+            "按题号与重复编号匹配，主表要求两组都严格通过，辅助表仅比较交付合格的问答。"
+            "两表均排除用量缺失或起始快照不同的配对。"
             f"{scope}，单位为{unit}。", "",
-            "| 对照 | 有效对数 | 排除对数 | 基线组 | 策略组 | 合计减少比例 |",
+        ]
+    for title, comparison in (("严格通过", pairs), ("问答交付合格（辅助）", delivery_pairs)):
+        if not comparison:
+            continue
+        lines += [
+            f"| {title} | 有效对数 | 排除对数 | 基线组 | 策略组 | 合计减少比例 |",
             "|---|---:|---:|---:|---:|---:|",
         ]
-        for name, data in pairs.items():
+        for name, data in comparison.items():
             reference = data["reference"]
             rate = "—" if data["saving"] is None else f"{data['saving']:.1%}"
             # 没有共同成功的会话时，零表示没有样本，不能解释成模型没有消耗 Token。
@@ -347,6 +388,7 @@ def context_tables(meta: dict, rows: list[dict], summary: dict) -> list[str]:
                 f"| {reference} → {name} | {data['matched']} | {data['excluded']} | "
                 f"{base} | {strategy} | {rate} |"
             )
+        lines.append("")
     lines += recent_table(pairs)
     lines += summary_diagnostics(rows)
     lines += failure_table(rows)
